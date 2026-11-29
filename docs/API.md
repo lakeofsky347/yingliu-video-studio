@@ -121,11 +121,13 @@ export function render(ctx) {
 
 | 工具 | 操作与关键输入 | 返回 |
 |---|---|---|
-| `video_project` | create/open/get/list/bind；target、title、topic、targetDuration 或 projectId/path | 稳定 ID、完整镜头/素材/声音片段、revision、关联 session ID |
+| `video_project` | create/open/get/list/bind/setMode；create 可带 productionMode（code_animation 或 model_video）；setMode 需要 expectedRevision 与 productionMode | 稳定 ID、完整镜头/素材/声音片段、revision、productionPolicy、关联 session ID |
 | `video_update` | update 含 shots、shotOrder、shotPatches、sources、target 等；imports 含 durable attachment、文字或本地文件；expectedRevision 必填；requestId 固定多文件导入的逐项身份 | 更新后的工程回执 |
 | `video_inspect` | shotId、frame、includeSource | VideoSpec、可选源码、实际 PNG 帧路径/URL/hash；卡片可定位工作台 |
 | `video_render` | preview/check/export；foreground 默认 false | 后台返回 DSH jobId；前台等待并返回工程与输出 |
 | `video_audio` | import/add/update/remove/synthesize/local_sfx；写入 expectedRevision 必填；request 含 assetId、shotId、角色、裁剪等 | 导入/片段更新结果，合成返回后台 jobId |
+
+会话可以确认基础制作模式。`productionMode` 只接受 `code_animation` 或 `model_video`。用户已经说明时直接写入；没说明时先询问，再 `setMode`，不要把用户送到工作台面板。已确认的模式只有用户要求更换才改。`setMode` 不授予混合范围、生成图片或导入未知视频，那些仍只由工作台 `production.set` 确认。普通 `save` / `apply` 不能修改制作策略。重复确认同一基础模式不产生新版本。
 
 `exec.agent.id` 是实际工具调用者 Session。Session 索引位于工程基目录 `sessions.json`，v2 bindings 保存 currentProjectId、relatedProjectIds、updatedAt；不写入影片内容版本。省略 projectId 时查当前会话显式绑定，subagent/team 成员沿真实委派链查最近祖先；普通 fork 不继承，显式空绑定停止继承。后台任务 owner 始终是实际调用者，进度、日志、完成通知及取消复用 DSH Jobs。模型提交现有对话中的要求和源码，不通过插件重复调用另一个聊天模型。
 

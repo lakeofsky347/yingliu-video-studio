@@ -470,7 +470,7 @@ export class ProjectHub {
       }
       if(endpoint==='create'||endpoint==='open'||endpoint==='project.unpack'){
         if(endpoint==='project.unpack'&&context.callerSessionId)throw new Error('请在工作台选择要导入的本地工程包');
-        if(endpoint==='create'&&context.callerSessionId)delete data.productionMode;
+        if(endpoint==='create'&&context.callerSessionId&&data.productionMode!=='code_animation'&&data.productionMode!=='model_video')delete data.productionMode;
         if(endpoint==='create'&&typeof projectInput.id==='string'&&this.index.projects.some(item=>item.id===projectInput.id))throw new Error('工程 ID 已存在，请复制工程或生成新 ID');
         if(endpoint==='open'&&typeof data.path==='string'){
           const requestedPath=resolve(data.path),existing=this.index.projects.find(item=>resolve(item.path)===requestedPath);
@@ -502,8 +502,14 @@ export class ProjectHub {
         if(endpoint==='director.document.approve'&&context.callerSessionId)throw Object.assign(new Error('工程导演计划须由用户在工作台审阅后批准，智能体不能代签'),{code:'DIRECTOR_APPROVAL_REQUIRED'});
       }
       if(endpoint==='production.set'){
-        if(context.callerSessionId)throw Object.assign(new Error('制作模式与混合范围须由用户在原工作台的制作要求中确认，智能体不能自行授权'),{code:'PRODUCTION_CONFIRMATION_REQUIRED'});
-        const snapshot=await service.setProductionPolicy(data as unknown as Parameters<StudioService['setProductionPolicy']>[0]);await this.remember(snapshot);return {ok:true,value:await this.decorate(service,sessionId)};
+        let request=data as unknown as Parameters<StudioService['setProductionPolicy']>[0];
+        if(context.callerSessionId){
+          const mode=data.mode,base=mode==='code_animation'||mode==='model_video';
+          const elevated=data.allowGeneratedImages===true||data.allowImportedVideo===true||data.baseMode!==undefined||data.shotIds!==undefined||data.operations!==undefined;
+          if(!base||elevated)throw Object.assign(new Error('混合范围、生成图片和导入未知视频须由用户在工作台的制作要求中确认，智能体不能自行授权'),{code:'PRODUCTION_CONFIRMATION_REQUIRED'});
+          request={expectedRevision:data.expectedRevision as number,mode,source:'session'};
+        }
+        const snapshot=await service.setProductionPolicy(request);await this.remember(snapshot);return {ok:true,value:await this.decorate(service,sessionId)};
       }
       if(endpoint==='bind'||endpoint==='bindSession'){
         if(!sessionId)throw new Error('请选择关联会话');await this.bind(service,sessionId,{select:false,...data},context);

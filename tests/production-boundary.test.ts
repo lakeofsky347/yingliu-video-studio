@@ -39,14 +39,35 @@ test('model mode forbids source mutation and incomplete export, without code fal
 
 test('generic updates and agent calls cannot forge mode, provenance or mixed permission',async()=>fixture(async hub=>{
   const {project}=await hub.call<StudioSnapshot>('create',{title:'trusted policy',productionMode:'code_animation',sessionId:'owner'}),id=project!.id;
-  await assert.rejects(hub.call('production.set',{projectId:id,expectedRevision:project!.revision,mode:'model_video'},{callerSessionId:'owner'}),/不能自行授权/);
-  const forged=structuredClone(project!);forged.productionPolicy!.mode='model_video';
-  await assert.rejects(hub.call('save',{projectId:id,expectedRevision:project!.revision,project:forged}),/普通保存不能更改/);
-  await assert.rejects(hub.call('apply',{projectId:id,expectedRevision:project!.revision,productionPolicy:{mode:'hybrid'}}),/普通更新不能修改/);
-  await assert.rejects(hub.call('apply',{projectId:id,expectedRevision:project!.revision,extensions:{mediaApplications:{forged:{assetIds:['fake'],revision:1}}}}),/不能伪造/);
-  await assert.rejects(hub.call('apply',{projectId:id,expectedRevision:project!.revision,assets:[{id:'fake',kind:'video',name:'fake',description:'',path:'assets/fake.mp4',generation:{taskId:'fake'}}]}),/新媒体必须通过导入/);
+  const confirmed=await hub.call<StudioSnapshot>('production.set',{projectId:id,expectedRevision:project!.revision,mode:'model_video'},{callerSessionId:'owner'});
+  assert.equal(confirmed.project!.productionPolicy!.mode,'model_video');
+  assert.equal(confirmed.project!.productionPolicy!.allowGeneratedImages,false);
+  assert.equal(confirmed.project!.productionPolicy!.allowImportedVideo,false);
+  assert.notEqual(confirmed.project!.productionPolicy!.decisionId,project!.productionPolicy!.decisionId);
+  assert.equal(confirmed.project!.shots.every(shot=>shot.visual?.kind==='model_video'),true);
+  const history=await hub.call<{entries:{label:string}[]}>('history',{projectId:id});
+  assert.equal(history.entries.at(-1)?.label,'会话确认制作模式');
+  const same=await hub.call<StudioSnapshot>('production.set',{projectId:id,expectedRevision:confirmed.project!.revision,mode:'model_video'},{callerSessionId:'owner'});
+  assert.equal(same.project!.revision,confirmed.project!.revision);
+  assert.equal(same.project!.productionPolicy!.decisionId,confirmed.project!.productionPolicy!.decisionId);
+  await assert.rejects(hub.call('production.set',{projectId:id,expectedRevision:same.project!.revision,mode:'hybrid',baseMode:'model_video',shotIds:[project!.shots[0]!.id],operations:['video']},{callerSessionId:'owner'}),/不能自行授权/);
+  await assert.rejects(hub.call('production.set',{projectId:id,expectedRevision:same.project!.revision,mode:'code_animation',allowGeneratedImages:true},{callerSessionId:'owner'}),/不能自行授权/);
+  await assert.rejects(hub.call('production.set',{projectId:id,expectedRevision:same.project!.revision,mode:'code_animation',allowImportedVideo:true},{callerSessionId:'owner'}),/不能自行授权/);
+  assert.equal((await hub.call<StudioSnapshot>('current',{projectId:id})).project!.revision,same.project!.revision);
+  const withImages=await hub.call<StudioSnapshot>('production.set',{projectId:id,expectedRevision:same.project!.revision,mode:'model_video',allowGeneratedImages:true});
+  const switched=await hub.call<StudioSnapshot>('production.set',{projectId:id,expectedRevision:withImages.project!.revision,mode:'code_animation'},{callerSessionId:'owner'});
+  assert.equal(switched.project!.productionPolicy!.mode,'code_animation');
+  assert.equal(switched.project!.productionPolicy!.allowGeneratedImages,true);
+  assert.equal(switched.project!.productionPolicy!.hybridGrants,undefined);
+  const current=switched.project!,forged=structuredClone(current);forged.productionPolicy!.mode='model_video';
+  await assert.rejects(hub.call('save',{projectId:id,expectedRevision:current.revision,project:forged}),/普通保存不能更改/);
+  await assert.rejects(hub.call('apply',{projectId:id,expectedRevision:current.revision,productionPolicy:{mode:'hybrid'}}),/普通更新不能修改/);
+  await assert.rejects(hub.call('apply',{projectId:id,expectedRevision:current.revision,extensions:{mediaApplications:{forged:{assetIds:['fake'],revision:1}}}}),/不能伪造/);
+  await assert.rejects(hub.call('apply',{projectId:id,expectedRevision:current.revision,assets:[{id:'fake',kind:'video',name:'fake',description:'',path:'assets/fake.mp4',generation:{taskId:'fake'}}]}),/新媒体必须通过导入/);
   const created=await hub.call<StudioSnapshot>('create',{title:'agent attempt',productionMode:'model_video',sessionId:'agent'},{callerSessionId:'agent'});
-  assert.equal(created.project!.productionPolicy!.mode,'unresolved');
+  assert.equal(created.project!.productionPolicy!.mode,'model_video');
+  const unspecified=await hub.call<StudioSnapshot>('create',{title:'agent unspecified',productionMode:'hybrid',sessionId:'agent-2'},{callerSessionId:'agent-2'});
+  assert.equal(unspecified.project!.productionPolicy!.mode,'unresolved');
 }));
 
 const mediaEnvironment=detectEnvironment(),exec=promisify(execFile);

@@ -48,7 +48,7 @@ Open the studio from the tool's result card to review and edit the same project.
 
 ### Choose a production mode
 
-Open **Production requirements → Production mode and permissions** to review or change the mode:
+Tell the conversation whether to use code animation or model video, or open **Production requirements → Production mode and permissions** to choose it yourself. Hybrid scope, generated stills, and imported videos can only be confirmed in that panel.
 
 | Production mode | What it does |
 | --- | --- |
@@ -56,7 +56,7 @@ Open **Production requirements → Production mode and permissions** to review o
 | Model video | Uses generated or imported video clips without running shot animation source code |
 | Explicit mix | Combines video and code visuals in the shots you explicitly select for mixed production |
 
-This panel also controls whether the project may generate still images or use your own videos. If a project shows **Not confirmed**, choose a mode and save it first. Configuring a model does not change the production mode automatically.
+If a project shows **Not confirmed**, set code animation or model video before continuing. Configuring a model does not change the production mode, and a failed code render does not switch to video generation.
 
 <a id="editing"></a>
 ## Adjust shots and visuals
@@ -172,7 +172,7 @@ On a different computer, configure models, keys, and conversation links again. T
 | --- | --- |
 | I cannot find Video Studio after installation | Check that the plugin is enabled, then look for the conversation tab or the film icon on the left |
 | No creative model is available | Configure a model in DSH, then select it in the studio; configure image and video models separately under **Media models** |
-| The production mode is not confirmed | Open **Production requirements**, select the mode and allowed scope, then confirm and save |
+| The production mode is not confirmed | Say whether to use code animation or model video. The model records that base mode. Hybrid scope, generated images, and imported videos are still confirmed under **Production requirements** |
 | An imported asset is missing from the picture | Set images to **Use** under **Linked assets**; select and save videos under **Video clip** |
 | The shot order is not connected | Check the timeline, then click **Connect in timeline order** in **Storyboard canvas** |
 | Preview or export is unavailable | Resolve unsaved source drafts, then check the local tools under **Runtime environment** |

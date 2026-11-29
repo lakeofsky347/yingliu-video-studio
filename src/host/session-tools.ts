@@ -145,7 +145,7 @@ export function createSessionTools(ctx:HostContext,hub:ProjectHub):ToolDefinitio
         }
         if(!['rules','validate','compile','patch'].includes(args.action))throw new Error('导演工具不能批准计划或执行此操作');
         return json({kind:'video-director',...await hub.call<Input>('director.'+args.action,args,{callerSessionId:sessionId})});}}),
-    defineTool({name:'video_workflow',description:'在工程已由用户确认的制作模式内执行导演计划、生成候选并检查。先 video_project get 读取制作策略；代码与模型视频禁止自动互换。可传 video_director 校验后的 directorPlan；使用原生对白选 native，明确后配音选 external。maxTasks 为生成次数上限；maxCost 无可靠预报价时停止提交。apply 不代签人工审看；未检查的时序/对白必须在原工作台审看确认。返回稳定 workflow id，通过 get 查询。',
+    defineTool({name:'video_workflow',description:'在工程已确认的制作模式内执行导演计划、生成候选并检查。先 video_project get 读取制作策略；mode 仍为 unresolved 时先用 video_project setMode 确认代码动画或模型视频，不要执行，也不要要求用户去工作台面板。代码与模型视频禁止自动互换。可传 video_director 校验后的 directorPlan；使用原生对白选 native，明确后配音选 external。maxTasks 为生成次数上限；maxCost 无可靠预报价时停止提交。apply 不代签人工审看；未检查的时序/对白必须在原工作台审看确认。返回稳定 workflow id，通过 get 查询。',
       parameters:{action:{type:'string',enum:['run','list','get','pause','retry','apply'],required:true},projectId:projectParameter,workflowId:{type:'string'},expectedRevision:{type:'integer'},prompt:{type:'string'},visual:{type:'string',enum:['code','image','video']},shotIds:{type:'array',items:{type:'string'}},narration:{type:'boolean'},review:{type:'boolean'},allowImageUpload:{type:'boolean'},imageAssetIds:{type:'array',items:{type:'string'}},maxTasks:{type:'integer'},maxCost:{type:'number'},filmKind:{type:'string',enum:['general','suspense_short','product','explainer','lyrical']},audioStrategy:{type:'string',enum:['native','external','silent']},directorPlan:{type:'object',additionalProperties:true}},output,
       async execute(args,exec){const sessionId=owner(exec),located=await hub.resolveProject({...args,signal:exec.signal},sessionId);exec.signal.throwIfAborted();
         if(['run','apply'].includes(args.action)&&!Number.isSafeInteger(args.expectedRevision))throw new Error('请先读取工程并提供 expectedRevision');
@@ -165,11 +165,21 @@ export function createSessionTools(ctx:HostContext,hub:ProjectHub):ToolDefinitio
         const task=await hub.call<MediaTask>('media.'+args.action,{taskId:args.taskId,...(args.projectId?{projectId:args.projectId}:{}),expectedRevision:args.expectedRevision},context);
         return json({kind:'video-studio',operation:'media.'+args.action,projectId:task.projectId,taskId:task.id,task});
       }}),
-    defineTool({name:'video_project',description:'在当前 DSH 会话创建、打开、绑定或查看视频工程。大型工程用 get + section 按摘要、镜头或素材分页。先读取 productionPolicy：工具新建或旧工程迁移后模式尚未确认时，请用户在工作台原制作要求面板确认代码动画或模型视频；不要自行推定混合许可或尝试改写策略。对话模型负责导演决策，在已授权范围内通过 video_update 提交分镜和源码；插件负责保存、渲染和检查。用户可随时从工具卡片打开工作台看镜头与帧。',
-      parameters:{action:{type:'string',enum:['create','open','get','list','bind'],required:true},projectId:projectParameter,forceNew:{type:'boolean',description:'子代理已继承工程时，默认 create 返回该工程，防止团队重复创建；明确需要独立工程时设为 true。'},path:{type:'string',description:'open 时的本地工程目录'},title:{type:'string'},topic:{type:'string'},targetDuration:{type:'number'},target:{type:'object',additionalProperties:true,description:'输出 width、height、fps:{num,den}、音频模式等；可在之后更新。'},
-        section:{type:'string',enum:[...projectReadSections]},expectedRevision:{type:'integer',description:'可用上一页 revision 固定读取快照'},...pageParameters},output,
+    defineTool({name:'video_project',description:'在当前 DSH 会话创建、打开、绑定或查看视频工程，并可确认基础制作模式。大型工程用 get + section 按摘要、镜头或素材分页。productionPolicy.mode 为 unresolved 时，先确认基础模式再写源码或导出：用户已明确要代码动画或模型视频时，create 带 productionMode，或对已有工程调用 setMode；没说明时先在对话里问一次，不要让用户去工作台制作要求面板点选。已确认的模式只有用户明确要求更换才调用 setMode，代码失败或配置了视频模型都不是更换理由。代码与模型视频禁止自动互换。混合范围、生成图片和导入未知视频仍只能由用户在工作台确认，不要自行推定。对话模型负责导演决策，在已确认的基础模式内通过 video_update 提交分镜和源码；插件负责保存、渲染和检查。用户可随时从工具卡片打开工作台看镜头与帧。',
+      parameters:{action:{type:'string',enum:['create','open','get','list','bind','setMode'],required:true},projectId:projectParameter,forceNew:{type:'boolean',description:'子代理已继承工程时，默认 create 返回该工程，防止团队重复创建；明确需要独立工程时设为 true。'},path:{type:'string',description:'open 时的本地工程目录'},title:{type:'string'},topic:{type:'string'},targetDuration:{type:'number'},target:{type:'object',additionalProperties:true,description:'输出 width、height、fps:{num,den}、音频模式等；可在之后更新。'},
+        productionMode:{type:'string',enum:['code_animation','model_video'],description:'create 与 setMode 的基础制作模式。只接受代码动画或模型视频；混合、生图和导入视频不能在这里授权。'},
+        section:{type:'string',enum:[...projectReadSections]},expectedRevision:{type:'integer',description:'setMode 必填，须为 video_project get 的 revision。读取分页时也可用来固定快照。'},...pageParameters},output,
       async execute(args,exec){
         const sessionId=owner(exec);exec.signal.throwIfAborted();
+        if((args.action==='create'||args.action==='setMode')&&args.productionMode!==undefined&&args.productionMode!=='code_animation'&&args.productionMode!=='model_video')throw new Error('会话只能确认代码动画或模型视频');
+        if(args.action==='setMode'){
+          if(args.productionMode!=='code_animation'&&args.productionMode!=='model_video')throw new Error('会话只能确认代码动画或模型视频');
+          const expectedRevision=requiredRevision(args.expectedRevision);
+          const located=await hub.resolveProject({...args,signal:exec.signal},sessionId);exec.signal.throwIfAborted();
+          if(expectedRevision!==located.snapshot.project!.revision)throw Object.assign(new Error('视频工程已被用户修改，请先 video_project get 后合并修改'),{code:'REVISION_CONFLICT'});
+          const snapshot=await hub.call<StudioSnapshot>('production.set',{projectId:located.projectId,expectedRevision,mode:args.productionMode,sessionId},{callerSessionId:sessionId});
+          return receipt(snapshot,routeMeta(located.routing));
+        }
         if(args.action==='list'){const routed=await hub.sessionRouting(sessionId,exec.signal);return json({...await hub.call<Input>('list',{sessionId}),...routeMeta(routed.routing),projectId:routed.projectId});}
         if(args.action==='get'){
           const located=await hub.resolveProject({...args,signal:exec.signal},sessionId);

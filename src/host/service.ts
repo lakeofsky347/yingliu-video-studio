@@ -110,10 +110,16 @@ export class StudioService {
       await this.authorizeMediaOperation(operation,shotId,fingerprint);return submit();
     });
   }
-  /** Only ProjectHub's trusted workbench route may call this; no model-facing setter exists. */
-  async setProductionPolicy(data:{expectedRevision:number;mode:ProductionPolicy['mode'];baseMode?:'code_animation'|'model_video';allowGeneratedImages?:boolean;allowImportedVideo?:boolean;shotIds?:string[];operations?:('code'|'video')[]}):Promise<StudioSnapshot>{
+  /** Workbench may set the full policy. A session may set only the base mode and cannot grant hybrid scope or media permissions. */
+  async setProductionPolicy(data:{expectedRevision:number;mode:ProductionPolicy['mode'];baseMode?:'code_animation'|'model_video';allowGeneratedImages?:boolean;allowImportedVideo?:boolean;shotIds?:string[];operations?:('code'|'video')[];source?:'session'}):Promise<StudioSnapshot>{
     await this.initialized;return this.enqueue(async()=>{
       this.assertIdle();this.assertRevision(data,true);const {project}=this.required();
+      if(data.source==='session'){
+        if(data.mode!=='code_animation'&&data.mode!=='model_video')throw new Error('会话只能确认代码动画或模型视频');
+        if(data.allowGeneratedImages===true||data.allowImportedVideo===true||data.baseMode!==undefined||data.shotIds!==undefined||data.operations!==undefined)throw Object.assign(new Error('混合范围、生成图片和导入未知视频须由用户在工作台的制作要求中确认，智能体不能自行授权'),{code:'PRODUCTION_CONFIRMATION_REQUIRED'});
+        if(productionMode(project)===data.mode)return this.snapshot();
+        data={...data,allowGeneratedImages:project.productionPolicy?.allowGeneratedImages===true,allowImportedVideo:project.productionPolicy?.allowImportedVideo===true};
+      }
       const policy:ProductionPolicy={...defaultProductionPolicy(data.mode),allowGeneratedImages:data.allowGeneratedImages===true,allowImportedVideo:data.allowImportedVideo===true};
       if(data.mode==='hybrid'){
         const prior=productionMode(project);policy.baseMode=data.baseMode??project.productionPolicy?.baseMode??(prior==='code_animation'||prior==='model_video'?prior:undefined);
@@ -122,7 +128,7 @@ export class StudioService {
         if(!Array.isArray(data.operations)||!data.operations.length||data.operations.some(op=>op!=='code'&&op!=='video'))throw new Error('请明确允许的代码/视频操作');
         policy.hybridGrants=[{id:randomUUID(),projectId:project.id,shotIds:[...data.shotIds],operations:[...new Set(data.operations)],confirmedAt:new Date().toISOString()}];
       }
-      const next=applyProductionPolicy(project,policy);await this.persist(next,{},'用户设置制作模式');return this.snapshot();
+      const next=applyProductionPolicy(project,policy);await this.persist(next,{},data.source==='session'?'会话确认制作模式':'用户设置制作模式');return this.snapshot();
     });
   }
   async readMediaImage(assetId:string,shotId?:string){await this.initialized;const {root,project}=this.required();return readProjectImage(root,project,assetId,shotId);}

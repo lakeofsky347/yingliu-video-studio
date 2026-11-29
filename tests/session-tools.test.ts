@@ -34,6 +34,27 @@ test('existing sessions own separate projects; restart restores bindings and foc
   }finally{await hub.dispose();await rm(base,{recursive:true,force:true});}
 });
 
+test('session records a named base mode and refuses hybrid or media grants',async()=>{
+  const base=await mkdtemp(join(tmpdir(),'video-session-mode-')),hub=new ProjectHub(context,{baseDirectory:base}),tools=createSessionTools(context,hub);
+  try{
+    const unresolved=await run(tools,'video_project',{action:'create',title:'未说明'},'session-mode');
+    assert.equal(unresolved.productionPolicy.mode,'unresolved');
+    await assert.rejects(run(tools,'video_project',{action:'setMode',productionMode:'code_animation'},'session-mode'),/expectedRevision/);
+    await assert.rejects(run(tools,'video_project',{action:'setMode',expectedRevision:unresolved.revision},'session-mode'),/只能确认代码动画或模型视频/);
+    await assert.rejects(run(tools,'video_project',{action:'setMode',productionMode:'hybrid',expectedRevision:unresolved.revision},'session-mode'),/code_animation/);
+    const code=await run(tools,'video_project',{action:'setMode',productionMode:'code_animation',expectedRevision:unresolved.revision},'session-mode');
+    assert.equal(code.productionPolicy.mode,'code_animation');
+    assert.equal(code.productionPolicy.allowGeneratedImages,false);
+    assert.equal(code.shots.every((shot:{visual?:{kind:string}})=>shot.visual?.kind==='code'),true);
+    const again=await run(tools,'video_project',{action:'setMode',productionMode:'code_animation',expectedRevision:code.revision},'session-mode');
+    assert.equal(again.revision,code.revision);assert.equal(again.productionPolicy.decisionId,code.productionPolicy.decisionId);
+    await assert.rejects(run(tools,'video_project',{action:'setMode',productionMode:'model_video',expectedRevision:code.revision-1},'session-mode'),/已被用户修改/);
+    const named=await run(tools,'video_project',{action:'create',title:'已说明',productionMode:'model_video'},'session-named');
+    assert.equal(named.productionPolicy.mode,'model_video');
+    await assert.rejects(run(tools,'video_project',{action:'create',title:'越权',productionMode:'hybrid'},'session-hybrid'),/code_animation/);
+  }finally{await hub.dispose();await rm(base,{recursive:true,force:true});}
+});
+
 test('session model reads manual parameters and revision before applying a local shot/source change',async()=>{
   const base=await mkdtemp(join(tmpdir(),'video-session-edit-')),hub=new ProjectHub(context,{baseDirectory:base}),tools=createSessionTools(context,hub);
   try{
