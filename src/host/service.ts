@@ -4,6 +4,7 @@ import {readFile,mkdir,readdir,rename,open,rm} from 'node:fs/promises';
 import {resolve,join,relative,isAbsolute} from 'node:path';
 import {homedir} from 'node:os';
 import {createProject,compileSpec,defaultSceneSource,updateShot,updateTarget,validateProject,reorderShots} from '../core/index.ts';
+import {isLayoutOnlyProjectDiff} from '../core/canvas.ts';
 import {formatAss,formatSrt,projectSubtitles} from '../core/subtitles.ts';
 import type {VideoProject,StudioSnapshot,TaskState,TimelineExchangeRecord,EnvironmentSettings,ProviderGroup,RpcResult,SceneSource,Shot,ModelRoute,TtsSettings,AudioClip,VideoClip} from '../shared/types.ts';
 import type {HostContext} from './platform.ts';
@@ -258,10 +259,15 @@ export class StudioService {
       try{await this.writeTaskJournal(this.required().root,failed);}catch{failed.message+='；任务日志写入失败，请检查工程目录权限';}
     }
   }
-  private async persist(next:VideoProject,sources:Record<string,SceneSource>={},label='编辑工程',historyGroup?:string){
-    const {root,project:current}=this.required();next=structuredClone(next);next.revision=current.revision+1;this.fitAudio(next);
+  private async persist(next:VideoProject,sources:Record<string,SceneSource>={},label='编辑工程',historyGroup?:string,options:{skipPreviewRefresh?:boolean}={}){
+    const {root,project:current}=this.required();const previousRevision=current.revision;next=structuredClone(next);next.revision=current.revision+1;this.fitAudio(next);
     if(Object.keys(sources).length)assertProductionOperation(next,'code',Object.keys(sources));
     this.project=await this.store.commit(root,next,sources,{expectedRevision:current.revision,label,historyGroup});
+    if(options.skipPreviewRefresh){
+      // Spatial-only canvas edits keep an already-fresh preview valid without re-rendering frames.
+      if(this.previewUrl&&this.previewRevision===previousRevision)this.previewRevision=this.project.revision;
+      return;
+    }
     // Rendering follows the durable commit. A preview failure leaves the new version undoable.
     await this.refreshAfterCommit();
   }
@@ -714,7 +720,17 @@ export class StudioService {
           const {root,project}=this.required();
           return {ok:true,value:await exportProjectArchive(this.store,root,project,data.signal)};
         }
-        case 'save':{if(this.task?.status==='running'&&this.task.kind!=='export')this.assertIdle();const {project}=this.required();if(!data.project||data.project.id!==project.id)throw new Error('项目已切换，请刷新后重试');const next=structuredClone(data.project) as VideoProject;this.assertPublicProjectUpdate(project,next);this.fitAudio(next);await this.persist({...next,outputs:project.outputs}, {},'保存工程');break;}
+        case 'save':{
+          if(this.task?.status==='running'&&this.task.kind!=='export')this.assertIdle();
+          const {project}=this.required();
+          if(!data.project||data.project.id!==project.id)throw new Error('项目已切换，请刷新后重试');
+          const next=structuredClone(data.project) as VideoProject;
+          this.assertPublicProjectUpdate(project,next);
+          this.fitAudio(next);
+          const layoutOnly=isLayoutOnlyProjectDiff(project,next);
+          await this.persist({...next,outputs:project.outputs},{},layoutOnly?'调整画布布局':'保存工程',layoutOnly?'canvas-layout':undefined,{skipPreviewRefresh:layoutOnly});
+          break;
+        }
         case 'apply':await this.apply(data);break;
         case 'import':{this.assertIdle();await this.importLocal(data,false);break;}
         case 'tts':this.assertIdle();await this.saveSpeechSettings(data);break;

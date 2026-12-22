@@ -125,6 +125,7 @@ export interface StudioSnapshot {
   bindings?:SessionBindings;relatedSessionIds?:string[];currentSessionIds?:string[];
   routing?:{callerSessionId?:string;ownerSessionId?:string;routingSource:string};
   styles?:VideoStyle[];
+  activeAgents?:import('./canvas-types.ts').CanvasAgentPresence[];
 }
 export type RpcResult<T=unknown>={ok:true;value:T}|{ok:false;error:{code:string;message:string}};
 export interface ClientRpc { call(channel:string,endpoint:string,payload:unknown,signal?:AbortSignal):Promise<RpcResult> }
