@@ -274,7 +274,7 @@ export function createSessionTools(ctx:HostContext,hub:ProjectHub):ToolDefinitio
         if(!['inspect','mutate','layout'].includes(args.action))throw new Error('画布操作无效');
         const located=await hub.resolveProject({...args,signal:exec.signal},sessionId);
         if(args.action==='inspect'){
-          const value=await hub.call<Input>('canvas.inspect',{projectId:located.projectId,offset:args.offset,limit:args.limit},{callerSessionId:sessionId});
+          const value=await hub.call<Input>('canvas.inspect',{projectId:located.projectId,offset:args.offset,limit:args.limit,expectedRevision:args.expectedRevision},{callerSessionId:sessionId});
           return json({kind:'video-studio',operation:'canvas.inspect',...routeMeta(located.routing),...value});
         }
         const expectedRevision=requiredRevision(args.expectedRevision);

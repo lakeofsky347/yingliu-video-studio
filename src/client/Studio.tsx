@@ -103,12 +103,18 @@ function StudioContent({ controller, currentSessionId, onOpenSession, sessions =
   const studioRef = useRef<HTMLElement>(null);
   const canvasHandleRef = useRef<InfiniteCanvasHandle>(null);
   const autoPreviewedRef = useRef('');
+  const handledFocus = useRef(0);
   const [playhead] = useState(createPlayhead);
   const layout = useLayout(studioRef);
-  const [stageMode, setStageModeState] = useState<StageMode>(() => store.get<StageMode>('vs-stage-mode', 'monitor'));
+  const [preferredStageMode, setStageModeState] = useState<StageMode>(() => {
+    const mode = store.get<StageMode>('vs-stage-mode', 'monitor');
+    return mode === 'canvas' || mode === 'split' ? mode : 'monitor';
+  });
+  const stageMode = layout === 'narrow' && preferredStageMode === 'split' ? 'canvas' : preferredStageMode;
   const [activeTool, setActiveTool] = useState<CanvasToolId>('select');
   const [immersiveCanvas, setImmersiveCanvas] = useState(false);
   const [shotThumbs, setShotThumbs] = useState<Record<string, string>>({});
+  const shotThumbCache = useRef<{ key: string; urls: Record<string, string> }>({ key: '', urls: {} });
   const [panel, setPanel] = useState<PanelTab>(() => store.get<PanelTab>('vs-drawer-tab', 'audio'));
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerHeight, setDrawerHeight] = useState(() => store.get('vs-drawer-height', 320));
@@ -152,6 +158,7 @@ function StudioContent({ controller, currentSessionId, onOpenSession, sessions =
   };
   /** Every entry point to a panel goes through here: open the drawer, select the tab and bring it into view. */
   const openPanel = (tab: PanelTab) => {
+    setImmersiveCanvas(false);
     setPanel(tab);
     store.set('vs-drawer-tab', tab);
     setDrawerOpen(true);
@@ -162,10 +169,26 @@ function StudioContent({ controller, currentSessionId, onOpenSession, sessions =
   useEffect(() => { void controller.refreshVisibleProject(); }, [controller]);
   useEffect(() => () => { controller.persistDrafts(); void controller.flush(); }, [controller]);
   useEffect(() => {
-    if (!state.focusSerial) return;
-    if (stageMode === 'canvas') setStageMode('split');
-    if (state.selected) requestAnimationFrame(() => canvasHandleRef.current?.focus(state.selected || undefined));
-  }, [state.focusSerial]);
+    setWordOpen(false);
+    setInstruction('');
+    setImmersiveCanvas(false);
+    setActiveTool('select');
+  }, [project?.id]);
+  useEffect(() => {
+    if (!state.focusSerial || handledFocus.current === state.focusSerial || isHome) return;
+    handledFocus.current = state.focusSerial;
+    const nodeId = state.focusNodeId;
+    if (nodeId) {
+      if (stageMode === 'monitor') setStageMode('canvas');
+      const frame = requestAnimationFrame(() => canvasHandleRef.current?.focus(nodeId));
+      return () => cancelAnimationFrame(frame);
+    }
+    if (state.focusFrame !== null && stageMode === 'canvas') setStageMode(layout === 'narrow' ? 'monitor' : 'split');
+    if (state.focusFrame !== null && state.selected && layout !== 'narrow') {
+      const frame = requestAnimationFrame(() => canvasHandleRef.current?.focus(state.selected || undefined));
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [state.focusSerial, project?.id, isHome]);
   const assetBaseUrl = snapshot?.assetBaseUrl || snapshot?.previewUrl;
   const assetUrl = (asset: Asset): string => state.localImages[asset.id] || (assetBaseUrl && asset.path ? new URL(asset.path, assetBaseUrl).href : '');
   const commit = controller.edit;
@@ -208,13 +231,18 @@ function StudioContent({ controller, currentSessionId, onOpenSession, sessions =
     return result !== null;
   };
 
-  useEffect(() => { setShotThumbs({}); }, [project?.id, project?.revision, snapshot?.previewUrl, snapshot?.previewRevision]);
+  const shotThumbKey = JSON.stringify([project?.id, snapshot?.previewUrl, snapshot?.previewContentRevision ?? snapshot?.previewRevision]);
+  useEffect(() => {
+    shotThumbCache.current = { key: shotThumbKey, urls: {} };
+    setShotThumbs({});
+  }, [shotThumbKey]);
   // Thumbnail requests target the same saved revision as the canvas and obey the host's 3-frame limit.
   useEffect(() => {
     if (!canvasVisible || state.workspaceView !== 'studio' || !project || !spec?.shots.length || !snapshot?.previewUrl ||
       snapshot.previewRevision !== project.revision || busy || state.dirty || state.saving) return;
     let active = true;
-    const entries = spec.shots.map(shot => ({ shotId: shot.id, frame: Math.floor((shot.startFrame + shot.endFrame - 1) / 2) }));
+    const entries = spec.shots.filter(shot => !shotThumbCache.current.urls[shot.id]).map(shot => ({ shotId: shot.id, frame: Math.floor((shot.startFrame + shot.endFrame - 1) / 2) }));
+    if (!entries.length) return;
     async function load(projectId: string, revision: number) {
       for (let offset = 0; active && offset < entries.length; offset += 3) {
         const batch = entries.slice(offset, offset + 3);
@@ -231,7 +259,9 @@ function StudioContent({ controller, currentSessionId, onOpenSession, sessions =
             const url = byFrame.get(frame);
             if (url) urls[shotId] = url;
           }
-          setShotThumbs(prev => ({ ...prev, ...urls }));
+          if (shotThumbCache.current.key !== shotThumbKey) return;
+          shotThumbCache.current.urls = { ...shotThumbCache.current.urls, ...urls };
+          setShotThumbs(shotThumbCache.current.urls);
         } catch {
           /* Other batches can still provide thumbnails. */
         }
@@ -239,7 +269,7 @@ function StudioContent({ controller, currentSessionId, onOpenSession, sessions =
     }
     const timer = setTimeout(() => void load(project.id, project.revision), 180);
     return () => { active = false; clearTimeout(timer); };
-  }, [canvasVisible, state.workspaceView, project?.id, project?.revision, spec, snapshot?.previewUrl, snapshot?.previewRevision, busy, state.dirty, state.saving, controller]);
+  }, [canvasVisible, state.workspaceView, project?.id, project?.revision, spec, shotThumbKey, snapshot?.previewUrl, snapshot?.previewRevision, busy, state.dirty, state.saving, controller]);
 
   useEffect(() => { if (state.notice) toast({ tone: 'success', message: systemMessage(state.notice) }); }, [state.notice]);
   useEffect(() => { if (state.error && !state.conflict && !state.dirty && !directoryOpen) toast({ tone: 'error', message: systemMessage(state.error) }); }, [state.error]);
@@ -305,9 +335,11 @@ function StudioContent({ controller, currentSessionId, onOpenSession, sessions =
     await controller.action('preview');
   }
   async function modify() {
-    if (!instruction.trim() || (editScope === 'shot' && !selectedShot)) return;
+    if (busy || locked || !state.route.model || !instruction.trim() || (editScope === 'shot' && !selectedShot)) return;
+    const projectId = project?.id;
     await controller.generate('modify', instruction, editScope === 'shot' ? selectedShot?.id : undefined);
-    if (!controller.getSnapshot().error) { setInstruction(''); setWordOpen(false); }
+    const current = controller.getSnapshot();
+    if (current.snapshot?.project?.id === projectId && !current.error) { setInstruction(''); setWordOpen(false); }
   }
   function connectOrder(ids: string[]) {
     if (!project) return;
@@ -323,9 +355,9 @@ function StudioContent({ controller, currentSessionId, onOpenSession, sessions =
     if (!project) return;
     const after = selectedShot && project.shotOrder.includes(selectedShot.id) ? selectedShot.id : undefined;
     const next = addShot(project, undefined, after, getLocale());
-    commit(next);
+    if (!commit(next)) return;
     const created = next.shots.find(shot => !project.shots.some(old => old.id === shot.id));
-    if (created) requestAnimationFrame(() => controller.select(created.id));
+    if (created) controller.select(created.id);
   }
   function removeShot(shot: Shot) {
     const current = controller.getSnapshot().snapshot?.project;

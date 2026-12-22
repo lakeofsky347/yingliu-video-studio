@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import type { ProviderGroup, RpcResult, StudioSnapshot, VideoProject, TtsSettings, SessionBinding, VideoStyle } from '../shared/types.ts';
 import type { CanvasAgentPresence } from '../shared/canvas-types.ts';
+import { reconcileCanvasWithProject } from '../core/canvas.ts';
 import type { HostContext, SessionDirectoryRow } from './platform.ts';
 import { StudioService,speechPreflightFailure } from './service.ts';
 import { modelSecrets } from './platform.ts';
@@ -292,8 +293,8 @@ export class ProjectHub {
     }
     return list;
   }
-  private async decorate(service:StudioService,sessionId?:string):Promise<HubSnapshot>{
-    const snapshot=await service.snapshot();
+  private async decorate(service:StudioService,sessionId?:string,committed?:StudioSnapshot):Promise<HubSnapshot>{
+    const snapshot=committed??await service.snapshot();
     const selected=snapshot.project?.id===this.index.selected;
     const relatedSessionIds=Object.keys(this.index.bindings).filter(id=>this.index.bindings[id]!.relatedProjectIds.includes(snapshot.project?.id??''));
     const currentSessionIds=relatedSessionIds.filter(id=>this.index.bindings[id]!.currentProjectId===snapshot.project?.id);
@@ -351,11 +352,24 @@ export class ProjectHub {
   }
   private async mediaRoute(endpoint:string,data:Input,context:CallContext):Promise<unknown>{
     let task:MediaTask|undefined;
-    if(!['media.generate','media.batch','media.authorize-upload','media.list','media.capabilities'].includes(endpoint)){if(typeof data.taskId!=='string')throw new Error('缺少媒体任务 ID');task=await this.media.get(data.taskId);if(data.projectId!==undefined&&data.projectId!==task.projectId)throw new Error('媒体任务不属于此工程');}
+    if(!['media.generate','media.batch','media.authorize-upload','media.list','media.capabilities','media.discard-canvas-request'].includes(endpoint)){if(typeof data.taskId!=='string')throw new Error('缺少媒体任务 ID');task=await this.media.get(data.taskId);if(data.projectId!==undefined&&data.projectId!==task.projectId)throw new Error('媒体任务不属于此工程');}
     const projectId=task?.projectId??(typeof data.projectId==='string'?data.projectId:context.callerSessionId?(await this.sessionRouting(context.callerSessionId)).projectId:this.index.selected);
     if(!projectId)throw new Error('请先选择媒体任务所属工程');await this.assertMediaAccess(projectId,context.callerSessionId);
-    await this.service(projectId);
-    if(endpoint==='media.list')return {tasks:await this.media.list(projectId)};
+    const service=await this.service(projectId);
+    if(endpoint==='media.list')return {tasks:await this.media.list(projectId,typeof data.clientRequestId==='string'?data.clientRequestId:undefined)};
+    if(endpoint==='media.discard-canvas-request'){
+      const {nodeId,clientRequestId,expectedRevision}=data;
+      if(context.callerSessionId||typeof nodeId!=='string'||typeof clientRequestId!=='string'||!Number.isSafeInteger(expectedRevision))throw new Error('请在工作台放弃未受理的画布生成请求');
+      return this.media.discardUnsubmittedRequest(projectId,clientRequestId,async()=>{
+        const {project}=await service.snapshot();
+        if(!project||project.revision!==expectedRevision)throw Object.assign(new Error('工程版本已变化，请刷新后重试'),{code:'REVISION_CONFLICT'});
+        const node=reconcileCanvasWithProject(project).nodes.find(node=>node.id===nodeId);
+        const reservation=record(node?.data.mediaRequest);
+        if(!node||node.locked||reservation.nodeId!==nodeId||reservation.requestId!==clientRequestId||record(reservation.input).projectId!==projectId)throw new Error('节点生成请求已变化，请刷新后继续');
+        resultValue(await service.rpc('canvas.discard-media-request',{expectedRevision,nodeId,clientRequestId}));
+        return {discarded:true};
+      });
+    }
     if(endpoint==='media.capabilities')return getMediaCapabilities(await this.models.resolve({role:mediaOutput(data.operation as MediaRequest['operation']),...(typeof data.modelId==='string'?{modelId:data.modelId}:{}),...(typeof data.connectionId==='string'?{connectionId:data.connectionId}:{})}));
     const request=(item:Input):MediaRequest=>({projectId,expectedRevision:data.expectedRevision as number,operation:item.operation as MediaRequest['operation'],prompt:item.prompt as string,
       ...(typeof item.shotId==='string'?{shotId:item.shotId}:{}),...(typeof item.modelId==='string'?{modelId:item.modelId}:{}),...(typeof item.connectionId==='string'?{connectionId:item.connectionId}:{}),
@@ -543,11 +557,11 @@ export class ProjectHub {
       const result=await service.rpc(endpoint,endpoint.startsWith('review.')||endpoint==='project.pack'||endpoint==='previz.render'?{...data,signal:context.signal}:data,context.callerSessionId);if(!result.ok)return result;
       if(endpoint==='canvas.inspect')return result;
       if(endpoint==='canvas.mutate'||endpoint==='canvas.layout'){
-        const meta=result.value as {focusNodeId?:string;revision?:number};
-        const projectId=(await service.snapshot()).project?.id;
+        const meta=result.value as {focusNodeId?:string;revision:number;snapshot:StudioSnapshot};
+        const projectId=meta.snapshot.project?.id;
         if(projectId&&context.callerSessionId)this.touchAgentPresence(projectId,context.callerSessionId,endpoint==='canvas.layout'?'整理画布':'编辑画布',meta.focusNodeId?[meta.focusNodeId]:[]);
-        const decorated=await this.decorate(service,sessionId);
-        await this.remember(decorated);
+        const decorated=await this.decorate(service,sessionId,meta.snapshot);
+        await this.remember(await service.snapshot());
         return {ok:true,value:{...decorated,focusNodeId:meta.focusNodeId}};
       }
       if(['source','inspect','thumbnails','history','tasks','jobs','quality.check','quality.last','review.frames','review.cuts','subtitles.export','project.pack'].includes(endpoint))return result;

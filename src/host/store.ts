@@ -13,6 +13,7 @@ import {assetOrigin,defaultProductionPolicy,usesCodeVisual,usesVideoVisual} from
 import {syncDirectory} from './directory-sync.js';
 import {atomicRename} from './atomic-rename.js';
 import {inspectProjectPaths,portableProjectPathReason,safeRelativeProjectPath} from '../core/project-paths.js';
+import {CANVAS_NODE_TYPES,type CanvasDocumentV1,type CanvasNodeRecord} from '../shared/canvas-types.js';
 
 export interface StoreOptions {
   baseDirectory?:string;
@@ -22,11 +23,60 @@ export interface StoreOptions {
 export interface SourceInput { shotId:string; source:SceneSource }
 export interface AssetFileInput { path:string; dataBase64?:string; localPath?:string }
 export interface CreateInput { project:VideoProject; sources?:SourceInput[]; assetFiles?:AssetFileInput[] }
-export interface CommitOptions { label?:string; expectedRevision?:number; historyGroup?:string }
+export interface CommitOptions { label?:string; expectedRevision?:number; historyGroup?:string; releaseCanvasMediaRequest?:{nodeId:string;requestId:string} }
 export interface HistoryEntry { id:string; label:string; createdAt:string; revision:number }
 export interface ProjectHistory { canUndo:boolean; canRedo:boolean; cursor:number; entries:HistoryEntry[] }
-interface StoredVersion { version:1; id:string; label:string; createdAt:string; project:VideoProject; sources:Record<string,SceneSource> }
+type CanvasMediaReservation = {version:1;nodeId:string;requestId:string;input:{projectId:string}};
+type CanvasMediaReservations = Record<string,CanvasMediaReservation|null>;
+interface StoredVersion { version:1; id:string; label:string; createdAt:string; project:VideoProject; sources:Record<string,SceneSource>; canvasMediaRequests?:CanvasMediaReservations }
 interface StoreState { version:1; current:string; undo:string[]; redo:string[]; historyGroup?:string }
+
+const mediaNodeTypes=new Set<string>([CANVAS_NODE_TYPES.aiImageGen,CANVAS_NODE_TYPES.aiVideoGen,CANVAS_NODE_TYPES.aiLipSync]);
+function canvasNodes(project:VideoProject):CanvasNodeRecord[]{
+  const canvas=project.extensions.canvas as Partial<CanvasDocumentV1>|undefined;
+  return Array.isArray(canvas?.nodes)?canvas.nodes.filter(node=>node&&typeof node.id==='string'&&node.data&&typeof node.data==='object'):[];
+}
+function nodeReservation(projectId:string,node:CanvasNodeRecord):CanvasMediaReservation|undefined{
+  const value=node.data.mediaRequest as Partial<CanvasMediaReservation>|null|undefined;
+  return mediaNodeTypes.has(node.type)&&value?.version===1&&value.nodeId===node.id&&value.input?.projectId===projectId&&typeof value.requestId==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,199}$/.test(value.requestId)
+    ? value as CanvasMediaReservation : undefined;
+}
+function storedReservations(version:StoredVersion):Map<string,CanvasMediaReservation|null>{
+  if(version.canvasMediaRequests)return new Map(Object.entries(version.canvasMediaRequests));
+  const requests=new Map<string,CanvasMediaReservation|null>();
+  for(const node of canvasNodes(version.project)){
+    const request=nodeReservation(version.project.id,node);
+    if(request)requests.set(node.id,request);
+  }
+  return requests;
+}
+function applyCanvasReservations(project:VideoProject,requests:ReadonlyMap<string,CanvasMediaReservation|null>):void{
+  for(const node of canvasNodes(project)){
+    const request=mediaNodeTypes.has(node.type)?requests.get(node.id):undefined;
+    if(request===undefined)delete node.data.mediaRequest;
+    else node.data.mediaRequest=structuredClone(request);
+  }
+}
+function updateCanvasReservations(project:VideoProject,previous:StoredVersion|undefined,release:CommitOptions['releaseCanvasMediaRequest']):CanvasMediaReservations|undefined{
+  const requests=previous?storedReservations(previous):new Map<string,CanvasMediaReservation|null>();
+  const priorNodeIds=new Set(previous?canvasNodes(previous.project).filter(node=>mediaNodeTypes.has(node.type)).map(node=>node.id):[]);
+  const nodes=canvasNodes(project);
+  if(release){
+    const node=nodes.find(node=>node.id===release.nodeId);
+    if(!node||!mediaNodeTypes.has(node.type)||!priorNodeIds.has(node.id)||node.data.mediaRequest!==null||requests.get(node.id)?.requestId!==release.requestId)
+      throw Object.assign(new Error('节点生成请求已变化，请刷新后继续'),{code:'REVISION_CONFLICT'});
+    requests.set(node.id,null);
+  }
+  for(const node of nodes){
+    // Reinstated nodes keep their durable request, even when their editable snapshot contains an older one.
+    if(!priorNodeIds.has(node.id))continue;
+    if(node.data.mediaRequest===null&&requests.get(node.id))throw new Error('普通编辑不能撤销已保存的节点生成请求');
+    const request=nodeReservation(project.id,node);
+    if(request&&requests.get(node.id)?.requestId!==request.requestId)requests.set(node.id,request);
+  }
+  applyCanvasReservations(project,requests);
+  return requests.size?Object.fromEntries(requests):undefined;
+}
 
 export interface ImportAssetInput { path?:string; dataBase64?:string; mime?:string; text?:string; name?:string; description?:string }
 export interface RecentProject { path:string; title:string; id:string }
@@ -224,7 +274,8 @@ export class ProjectStore {
     }
     for(const asset of project.assets)for(const file of [asset.path,asset.originalPath])if(file){const info=await fs.stat(await projectPath(root,file));if(!info.isFile())throw new Error('媒体文件不存在：'+file);}
     const saved=migrateProject(project);saved.updatedAt=new Date().toISOString();
-    const record:StoredVersion={version:1,id:randomUUID(),label:options.label??'编辑工程',createdAt:saved.updatedAt,project:saved,sources};
+    const canvasMediaRequests=updateCanvasReservations(saved,previous,options.releaseCanvasMediaRequest);
+    const record:StoredVersion={version:1,id:randomUUID(),label:options.label??'编辑工程',createdAt:saved.updatedAt,project:saved,sources,canvasMediaRequests};
     const stage=await projectPath(root,`.studio/staging/${record.id}.json`);await atomicWrite(stage,json(record));
     try{
       await this.options.onCommitPhase?.('staged');
@@ -280,9 +331,12 @@ export class ProjectStore {
     project.productionPolicy=structuredClone(current.project.productionPolicy);project.schemaVersion=3;
     if(current.project.sessionIds!==undefined)project.sessionIds=structuredClone(current.project.sessionIds);else delete project.sessionIds;
     if(Object.hasOwn(current.project.extensions,'sessionIds'))project.extensions.sessionIds=structuredClone(current.project.extensions.sessionIds);else delete project.extensions.sessionIds;
+    // Provider requests follow the latest committed intent across content undo and redo.
+    const requests=storedReservations(current);
+    applyCanvasReservations(project,requests);
     project.revision=current.project.revision+1;project.updatedAt=new Date().toISOString();
     validateStoredProject(project);
-    const restored:StoredVersion={...target,id:randomUUID(),label:direction==='undo'?'撤销：'+current.label:'重做：'+target.label,createdAt:project.updatedAt,project};
+    const restored:StoredVersion={...target,id:randomUUID(),label:direction==='undo'?'撤销：'+current.label:'重做：'+target.label,createdAt:project.updatedAt,project,canvasMediaRequests:requests.size?Object.fromEntries(requests):undefined};
     const stage=await projectPath(root,`.studio/staging/${restored.id}.json`);await atomicWrite(stage,json(restored));
     try{
       await this.options.onCommitPhase?.('staged');const destination=await projectPath(root,`.studio/versions/${restored.id}.json`);await fs.mkdir(path.dirname(destination),{recursive:true});await fs.rename(stage,destination);

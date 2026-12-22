@@ -144,10 +144,11 @@ function PopoverLayer({store}:{store:ReturnType<typeof createPopoverStore>}){
 
   useLayoutEffect(()=>{
     if(!entry)return;
+    const anchor=entry.anchor.current,layer=panelRef.current;
+    const container=layer?.closest<HTMLElement>('.vs-studio');
+    if(!anchor||!layer||!container){store.closeNow(entry.id);return;}
     const place=()=>{
-      const anchor=entry.anchor.current,layer=panelRef.current;
-      const container=layer?.closest<HTMLElement>('.vs-studio');
-      if(!anchor||!layer||!container)return;
+      if(!anchor.isConnected||!anchor.getClientRects().length){store.closeNow(entry.id);return;}
       const ar=anchor.getBoundingClientRect();
       const cr=container.getBoundingClientRect();
       const lw=layer.offsetWidth||220;
@@ -163,10 +164,12 @@ function PopoverLayer({store}:{store:ReturnType<typeof createPopoverStore>}){
       else setCoords({top:Math.max(margin,ar.bottom-cr.top+gap),left,placement:'bottom',ready:true});
     };
     place();
+    const observer=typeof ResizeObserver!=='undefined'?new ResizeObserver(place):null;
+    observer?.observe(container);observer?.observe(anchor);observer?.observe(layer);
     window.addEventListener('resize',place);
     window.addEventListener('scroll',place,true);
-    return()=>{window.removeEventListener('resize',place);window.removeEventListener('scroll',place,true);};
-  },[entry?.id,entry?.align]);
+    return()=>{observer?.disconnect();window.removeEventListener('resize',place);window.removeEventListener('scroll',place,true);};
+  },[entry?.id,entry?.align,store]);
 
   useEffect(()=>{
     if(!entry)return;
@@ -176,7 +179,9 @@ function PopoverLayer({store}:{store:ReturnType<typeof createPopoverStore>}){
       if(!panelRef.current?.contains(target)&&!entry.anchor.current?.contains(target))store.close(id);
     };
     const key=(event:KeyboardEvent)=>{
-      if(event.key==='Escape'){event.preventDefault();event.stopPropagation();store.close(id);entry.anchor.current?.focus();}
+      const target=event.target as Node|null;
+      const studio=panelRef.current?.closest('.vs-studio');
+      if(event.key==='Escape'&&target&&studio?.contains(target)){event.preventDefault();event.stopPropagation();store.close(id);entry.anchor.current?.focus();}
     };
     document.addEventListener('pointerdown',away,true);
     document.addEventListener('keydown',key,true);

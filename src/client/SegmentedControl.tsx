@@ -36,6 +36,8 @@ export function SegmentedControl<T extends string>({
 }) {
   const activeIndex = Math.max(0, options.findIndex(item => item.value === value));
   const hasSelection = value !== null && options.some(item => item.value === value);
+  const tabbableIndex = options[activeIndex]?.value === value && !options[activeIndex]?.disabled
+    ? activeIndex : options.findIndex(item => !item.disabled);
   const style = {
     '--dsh-segment-count': String(Math.max(1, options.length)),
     '--dsh-segment-index': String(activeIndex),
@@ -49,7 +51,7 @@ export function SegmentedControl<T extends string>({
       style={style}
     >
       {hasSelection && options.length > 0 && <span className="vs-seg-indicator" aria-hidden="true" />}
-      {options.map(option => {
+      {options.map((option, index) => {
         const active = option.value === value;
         return (
           <button
@@ -59,10 +61,22 @@ export function SegmentedControl<T extends string>({
             aria-label={option.label}
             aria-checked={mode === 'radio' ? active : undefined}
             aria-pressed={mode === 'group' ? active : undefined}
+            tabIndex={mode === 'radio' ? (index === tabbableIndex ? 0 : -1) : undefined}
             disabled={option.disabled}
             title={option.title ?? option.label}
             className={`${active ? 'is-active' : ''} ${option.tone === 'reference' ? 'is-reference' : ''}`.trim()}
             onClick={() => onChange(option.value)}
+            onKeyDown={event => {
+              if (mode !== 'radio' || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+              event.preventDefault();
+              const enabled = options.map((item, i) => ({ item, i })).filter(({ item }) => !item.disabled);
+              const current = enabled.findIndex(({ i }) => i === index);
+              const direction = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1;
+              const next = event.key === 'Home' ? enabled[0] : event.key === 'End' ? enabled.at(-1) : enabled[(current + direction + enabled.length) % enabled.length];
+              if (!next) return;
+              event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('button')[next.i]?.focus();
+              onChange(next.item.value);
+            }}
           >
             {option.icon && <Icon name={option.icon} />}
             <span>{option.label}</span>

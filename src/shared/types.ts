@@ -119,6 +119,8 @@ export interface ProviderGroup { id:string; name:string; models:{id:string;name:
 export interface StudioSnapshot {
   project:VideoProject|null; root:string|null; task:TaskState|null;
   previewUrl:string|null; previewRevision:number|null; assetBaseUrl?:string|null; providers:ProviderGroup[];
+  /** Revision of the published preview bytes, which may remain valid across newer spatial-only saves. */
+  previewContentRevision?:number|null;
   environment:EnvironmentInfo; recent:{path:string;title:string;id:string}[];
   sessionId?:string;focus?:{shotId?:string;frame?:number;nodeId?:string};audioUrl?:string|null;tts?:TtsSettings;ttsConfigured?:boolean;
   projects?:ProjectLocation[];history?:ProjectHistory;

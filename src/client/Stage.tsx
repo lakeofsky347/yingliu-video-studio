@@ -1,7 +1,8 @@
-import type { RefObject } from 'react';
+import { useSyncExternalStore, type RefObject } from 'react';
 import type { CanvasRuntimeContext } from '../shared/canvas-plugin-sdk.ts';
 import type { Asset, Shot, StudioSnapshot, VideoProject } from '../shared/types.ts';
 import { InfiniteCanvas, type CanvasToolId, type InfiniteCanvasHandle } from './canvas/InfiniteCanvas.tsx';
+import { defaultCanvasRegistry } from './canvas/registry.ts';
 import { CommandPalette, type PaletteMode } from './CommandPalette.tsx';
 import type { StudioController, StudioState } from './controller.ts';
 import { t, useLocale, systemMessage } from './i18n.ts';
@@ -110,6 +111,8 @@ export function Stage({
   onModify: () => void;
 }) {
   useLocale();
+  useSyncExternalStore(defaultCanvasRegistry.subscribe, defaultCanvasRegistry.getVersion, defaultCanvasRegistry.getVersion);
+  const pluginTools = defaultCanvasRegistry.listTools().filter(tool => !!tool.onPointerDown);
   const canvasVisible = stageMode !== 'monitor';
   const durationOff = Math.abs(duration - project.targetDuration) > Math.max(1, project.targetDuration * 0.1);
 
@@ -179,6 +182,21 @@ export function Stage({
         >
           <Icon name="comment" size={15} />
         </button>
+        {pluginTools.length > 0 && <i />}
+        {pluginTools.map(tool => (
+          <button
+            key={tool.id}
+            type="button"
+            className={activeTool === tool.id ? 'is-active' : undefined}
+            title={tool.shortcut ? `${tool.label()} · ${tool.shortcut}` : tool.label()}
+            aria-label={tool.label()}
+            aria-pressed={activeTool === tool.id}
+            disabled={locked}
+            onClick={() => onToolChange(tool.id)}
+          >
+            <Icon name={tool.icon} size={15} />
+          </button>
+        ))}
         <i />
         <button
           type="button"
@@ -302,17 +320,21 @@ export function Stage({
             onRequestExport={onRequestExport}
             onNotify={onNotify}
             onConfirmAction={onConfirmAction}
-            onApiCall={(endpoint, payload) => controller.api.call(endpoint, payload)}
-            onRefreshProject={async () => {
-              await controller.refreshVisibleProject();
-              return true;
+            onApiCall={async (endpoint, payload) => {
+              if (controller.getSnapshot().snapshot?.project?.id !== project.id) throw new Error(t('工程已切换，请重新发起操作'));
+              return controller.api.call(endpoint, payload);
             }}
-            onMediaCommand={(endpoint, payload, refresh) => controller.mediaCommand(endpoint, payload, refresh)}
+            onRefreshProject={async () => {
+              if (controller.getSnapshot().snapshot?.project?.id !== project.id) return false;
+              return controller.refreshMediaProject();
+            }}
+            onMediaCommand={(endpoint, payload, refresh) => controller.mediaCommand(endpoint, { ...payload, projectId: project.id }, refresh)}
             onOpenSession={onOpenSession}
             overlay={canvasOverlay}
           />
         </div>
         <CommandPalette
+          key={project.id}
           open={wordOpen}
           mode={paletteMode}
           onModeChange={onPaletteMode}
@@ -333,7 +355,7 @@ export function Stage({
           }}
           onSelectAndFocus={id => {
             controller.select(id);
-            if (stageMode === 'monitor') onStageMode('split');
+            if (stageMode === 'monitor') onStageMode(layout === 'narrow' ? 'canvas' : 'split');
             requestAnimationFrame(() => canvasHandleRef.current?.focus(id));
           }}
           onToggleImmersive={onToggleImmersive}

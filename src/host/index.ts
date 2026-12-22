@@ -16,7 +16,7 @@ export function apply(ctx:HostContext,config:{baseDirectory?:string}={}):void{
     'production.set','director.rules','director.validate','director.compile','director.patch',
     'previz.get','previz.render','previz.approve','previz.cancel',
     'canvas.inspect','canvas.mutate','canvas.layout',
-    'media.capabilities','media.generate','media.authorize-upload','media.batch','media.list','media.get','media.cancel','media.pause','media.retry','media.apply','video.clip.save','video.clip.remove','video.clip.extract',
+    'media.capabilities','media.generate','media.authorize-upload','media.batch','media.list','media.discard-canvas-request','media.get','media.cancel','media.pause','media.retry','media.apply','video.clip.save','video.clip.remove','video.clip.extract',
     'workflows.run','workflows.list','workflows.get','workflows.preview','workflows.pause','workflows.retry','workflows.apply']){
     const method=`video-studio/${endpoint}`;
     ctx.effect(()=>ctx.connection.fetch.register({path:`/api/${method}`,methods:['POST'],requestBody:'buffered',async fetch(request){

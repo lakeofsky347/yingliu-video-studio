@@ -37,7 +37,8 @@ export function Preview({snapshot,project,selectedShot,controller,focusFrame,foc
   const fps=project.target.fps.num/project.target.fps.den;
   currentFrame.current=frame;
   const maxFrame=Math.max(0,duration-1),origin=snapshot.previewUrl?new URL(snapshot.previewUrl).origin:'';
-  const previewKey=JSON.stringify([project.id,snapshot.previewUrl,snapshot.previewRevision,reload,showOutput]),ready=!!snapshot.previewUrl&&readyKey===previewKey;
+  const contentRevision=snapshot.previewContentRevision??snapshot.previewRevision;
+  const previewKey=JSON.stringify([project.id,snapshot.previewUrl,contentRevision,reload,showOutput]),ready=!!snapshot.previewUrl&&readyKey===previewKey;
   const requestFrame=useRef<(frame:number)=>void>(()=>{});
   const previewUrl=useMemo(()=>{if(!snapshot.previewUrl)return '';const value=new URL(snapshot.previewUrl);value.searchParams.set('render','manual');return value.href;},[snapshot.previewUrl]);
   const selectedInFilm=!!selectedShot&&project.shotOrder.includes(selectedShot.id);
@@ -45,10 +46,11 @@ export function Preview({snapshot,project,selectedShot,controller,focusFrame,foc
   const currentRange=useMemo(()=>frameShotRange(project,frame),[project.shotOrder,project.shots,frame]);
   const marks=useMemo(()=>keyframeNumbers(range.start,range.end),[range.start,range.end]);
   const boundaries=useMemo(()=>{let at=0;const values:number[]=[];for(const id of project.shotOrder){const shot=project.shots.find(s=>s.id===id);if(!shot)continue;at+=shot.durationFrames;if(at<duration)values.push(at);}return values;},[project.shotOrder,project.shots,duration]);
-  const thumbnailKey=JSON.stringify([snapshot.previewUrl,snapshot.previewRevision,marks]);
+  const thumbnailKey=JSON.stringify([project.id,snapshot.previewUrl,contentRevision,marks]);
   const [thumbnails,setThumbnails]=useState<{key:string;urls:Record<number,string>;failed:boolean}>({key:'',urls:{},failed:false});
   useEffect(()=>{
     if(!snapshot.previewUrl||!ready||showOutput||busy||!visible||syncing||!duration||snapshot.previewRevision!==project.revision)return;
+    if(thumbnails.key===thumbnailKey&&!thumbnails.failed&&marks.every(mark=>thumbnails.urls[mark]))return;
     let active=true;const timer=setTimeout(()=>{
       void controller.api.call<{frames:{frame:number;url:string}[]}>('thumbnails',{projectId:project.id,expectedRevision:snapshot.previewRevision,frames:marks}).then(result=>{if(active)setThumbnails({key:thumbnailKey,urls:Object.fromEntries(result.frames.map(capture=>[capture.frame,capture.url])),failed:false});}).catch(()=>{if(active)setThumbnails({key:thumbnailKey,urls:{},failed:true});});
     },150);

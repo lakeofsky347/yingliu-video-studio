@@ -176,6 +176,103 @@ test('the minimap initializes and pans when the canvas view was already selected
   });
 });
 
+test('command palette creates a node from the monitor and agent focus brings it back into view',{skip:!env.browserAvailable,timeout:90_000},async()=>{
+  await studio('scheme=light',async page=>{
+    await page.getByRole('button',{name:/用文字修改/}).click();
+    const palette=page.locator('.vs-cmd-palette');
+    await palette.getByRole('radio',{name:'添加节点'}).click();
+    const search=palette.getByRole('searchbox');
+    await search.fill('spatial/note');await search.press('Enter');
+    await palette.waitFor({state:'detached'});
+    const note=page.locator('[data-ic-type="spatial/note"]');
+    await note.waitFor();
+    const nodeId=await note.getAttribute('data-ic-node-id');
+    assert.ok(nodeId);
+    await page.getByRole('radio',{name:'监视器'}).click();
+    await page.evaluate(async id=>{const c=(window as any).harnessController;await c.focusProject(c.getSnapshot().snapshot.project.id,{nodeId:id});},nodeId);
+    await page.locator('.vs-stage[data-mode=canvas]').waitFor();
+    await note.waitFor();
+    assert.equal(await page.evaluate(()=>(window as any).harnessController.getSnapshot().selected),nodeId);
+  });
+});
+
+test('command palette keyboard creation respects editing lock',{skip:!env.browserAvailable,timeout:90_000},async()=>{
+  await studio('scheme=light',async page=>{
+    await page.evaluate(()=>{(window as any).harnessDelay={undo:1500};void (window as any).harnessController.action('undo');});
+    await page.locator('.vs-lock-veil.is-on').waitFor();
+    await page.getByRole('button',{name:/用文字修改/}).click();
+    const palette=page.locator('.vs-cmd-palette');
+    await palette.getByRole('radio',{name:'添加节点'}).click();
+    await palette.getByRole('searchbox').fill('spatial/note');
+    await palette.getByRole('searchbox').press('Enter');
+    assert.equal(await palette.isVisible(),true);
+    assert.equal(await page.locator('.vs-stage').getAttribute('data-mode'),'monitor');
+    assert.equal((await calls(page)).includes('save'),false);
+  });
+});
+
+test('third-party canvas tools and commands execute on the current workbench and unregister cleanly',{skip:!env.browserAvailable,timeout:90_000},async()=>{
+  await studio('scheme=light&stageMode=canvas',async page=>{
+    await page.evaluate(()=>void (window as any).harnessRegisterCanvasPlugin());
+    const tool=page.getByRole('button',{name:'Stamp note',exact:true});
+    await tool.waitFor();await tool.click();
+    await page.waitForFunction(()=>(window as any).toolActivations===1);
+    const backdrop=page.locator('.vs-ic-shell > canvas');
+    const box=await backdrop.boundingBox();assert.ok(box);
+    await backdrop.dispatchEvent('pointerdown',{button:0,pointerId:90,pointerType:'mouse',clientX:box.x+box.width*.6,clientY:box.y+box.height*.65});
+    await page.waitForFunction(()=>{const doc=(window as any).harnessController.getSnapshot().snapshot.project.extensions.canvas;return doc?.nodes.some((node:any)=>node.id==='fixture-stamp');});
+    await page.getByRole('button',{name:/用文字修改/}).click();
+    const palette=page.locator('.vs-cmd-palette');
+    await palette.getByRole('radio',{name:'画布命令'}).click();
+    await palette.getByRole('searchbox').fill('Create fixture command note');
+    await palette.getByRole('searchbox').press('Enter');
+    await page.waitForFunction(()=>{const doc=(window as any).harnessController.getSnapshot().snapshot.project.extensions.canvas;return doc?.nodes.some((node:any)=>node.id==='fixture-command');});
+    await page.evaluate(()=>void (window as any).disposePlugin());
+    await tool.waitFor({state:'detached'});
+    await page.waitForFunction(()=>(window as any).toolCleanups===1);
+    await page.locator('.vs-ic-dock button[aria-label="选择工具"][aria-pressed="true"]').waitFor();
+  });
+});
+
+test('spatial saves keep the live iframe and reuse storyboard thumbnails',{skip:!env.browserAvailable,timeout:90_000},async()=>{
+  await studio('scheme=light&stageMode=split',async page=>{
+    await page.waitForFunction(()=>!(document.querySelector('button[aria-label="播放"]') as HTMLButtonElement)?.disabled);
+    await page.waitForFunction(()=>document.querySelectorAll('.vs-ic-shot-card img').length>=3);
+    const before=await page.evaluate(()=>{
+      (window as any).previewFrame=document.querySelector('iframe');
+      return (window as any).harnessCalls.filter((call:any)=>call.endpoint==='thumbnails').length;
+    });
+    await page.getByRole('button',{name:'添加节点',exact:true}).click();
+    await page.locator('.vs-ic-popover').getByRole('button',{name:/便签/}).click();
+    await page.waitForFunction(()=>{const state=(window as any).harnessController.getSnapshot();return !state.dirty&&state.snapshot.project.revision>4;});
+    await page.waitForTimeout(400);
+    const result=await page.evaluate(()=>({
+      sameFrame:(window as any).previewFrame===document.querySelector('iframe'),
+      thumbnails:(window as any).harnessCalls.filter((call:any)=>call.endpoint==='thumbnails').length,
+    }));
+    assert.equal(result.sameFrame,true);
+    assert.equal(result.thumbnails,before);
+  });
+});
+
+test('AI card recovers the same task on workbench re-entry without submitting generation',{skip:!env.browserAvailable,timeout:90_000},async()=>{
+  await studio('scheme=light&stageMode=canvas&mediaReceipt=1',async page=>{
+    const card=page.locator('[data-ic-node-id="receipt-node"]');
+    const taskId=card.getByRole('textbox',{name:'任务 ID',exact:true});
+    await taskId.waitFor();
+    assert.equal(await taskId.inputValue(),'receipt-task');
+    assert.equal(await card.getByRole('button',{name:'任务进行中'}).isDisabled(),true);
+    await page.evaluate(()=>void (window as any).harnessController.showProjects());
+    await card.waitFor({state:'detached'});
+    await page.evaluate(()=>void (window as any).harnessController.showStudio());
+    await taskId.waitFor();
+    assert.equal(await taskId.inputValue(),'receipt-task');
+    const endpoints=await calls(page);
+    assert.ok(endpoints.filter(endpoint=>endpoint==='media.list').length>=2);
+    assert.ok(!endpoints.includes('media.generate'));
+  });
+});
+
 test('the English header leaves the steps unobstructed and labels narrow controls',{skip:!env.browserAvailable,timeout:90_000},async()=>{
   await studio('scheme=light&locale=en',async page=>{
     const header=page.locator('.vs-header');

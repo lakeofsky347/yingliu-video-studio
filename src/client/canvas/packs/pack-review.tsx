@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { CANVAS_NODE_TYPES } from '../../../shared/canvas-types.ts';
 import type { CanvasNodePlugin, CanvasPluginPack } from '../../../shared/canvas-plugin-sdk.ts';
 import { t } from '../../i18n.ts';
@@ -8,22 +8,28 @@ interface ReviewFrame { frame: number; shotId: string; url: string }
 interface FrameReview { revision: number; frames: ReviewFrame[] }
 interface CutReview { revision: number; cuts: { seconds: number; score?: number }[] }
 
-function ContactSheetCard({ node, ctx }: Parameters<CanvasNodePlugin['renderCard']>[0]) {
-  const shotId = (typeof node.data.shotId === 'string' && ctx.project.shots.some(s => s.id === node.data.shotId))
-    ? node.data.shotId
-    : ctx.project.shotOrder[0] || ctx.project.shots[0]?.id || '';
-  const [sheet, setSheet] = useState<FrameReview | null>(null);
+function ContactSheetCard({ node, ctx, incomingEdges }: Parameters<CanvasNodePlugin['renderCard']>[0]) {
+  const connectedEdge = incomingEdges.find(e => e.toPort === 'shot-in');
+  const source = ctx.canvas.nodes.find(n => n.id === connectedEdge?.fromNode);
+  const connectedShot = source?.refId ?? (typeof source?.data.shotId === 'string' ? source.data.shotId : undefined);
+  const shotId = connectedEdge ? (connectedShot && ctx.project.shots.some(s => s.id === connectedShot) ? connectedShot : '') : (typeof node.data.shotId === 'string' && ctx.project.shots.some(s => s.id === node.data.shotId) ? node.data.shotId : ctx.project.shotOrder[0] || ctx.project.shots[0]?.id || '');
+  const [sheetResult, setSheet] = useState<{key: string; value: FrameReview} | null>(null);
+  const key = `${ctx.project.id}:${shotId}:${ctx.project.revision}`;
+  const sheet = sheetResult?.key === key ? sheetResult.value : null;
   const [busy, setBusy] = useState(false);
+  const running = useRef(false);
 
   const run = async () => {
-    if (!shotId || busy || ctx.locked) return;
+    if (!shotId || running.current || ctx.locked) return;
+    running.current = true;
     setBusy(true);
     try {
-      const result = await ctx.mediaCommand<FrameReview>('review.frames', { shotId });
-      setSheet(result);
+      const result = await ctx.mediaCommand<FrameReview>('review.frames', { projectId: ctx.project.id, shotId });
+      setSheet({ key: `${ctx.project.id}:${shotId}:${result.revision}`, value: result });
     } catch (err) {
       ctx.notify(err instanceof Error ? err.message : String(err), 'error');
     } finally {
+      running.current = false;
       setBusy(false);
     }
   };
@@ -38,6 +44,7 @@ function ContactSheetCard({ node, ctx }: Parameters<CanvasNodePlugin['renderCard
         <select
           aria-label={t('审片镜头')}
           value={shotId}
+          disabled={ctx.locked || busy || !!connectedEdge}
           onChange={e => { setSheet(null); ctx.updateNodeData(node.id, { shotId: e.target.value }); }}
         >
           {ctx.project.shots.map(s => <option key={s.id} value={s.id}>{s.title}</option>)}
@@ -83,31 +90,38 @@ const contactSheetPlugin: CanvasNodePlugin = {
 function CutDetectCard({ node, ctx, incomingEdges }: Parameters<CanvasNodePlugin['renderCard']>[0]) {
   const videos = ctx.project.assets.filter(a => a.kind === 'video');
   const connectedVideo = incomingEdges
+    .filter(e => e.toPort === 'video-in')
     .map(e => ctx.canvas.nodes.find(n => n.id === e.fromNode)?.refId)
     .find(id => id && videos.some(v => v.id === id));
-  const assetId = connectedVideo || (typeof node.data.assetId === 'string' && videos.some(v => v.id === node.data.assetId)
+  const hasVideoEdge = incomingEdges.some(e => e.toPort === 'video-in');
+  const assetId = hasVideoEdge ? connectedVideo || '' : (typeof node.data.assetId === 'string' && videos.some(v => v.id === node.data.assetId)
     ? node.data.assetId
     : videos[0]?.id || '');
-  const [cuts, setCuts] = useState<CutReview | null>(null);
+  const [cutResult, setCuts] = useState<{key: string; value: CutReview} | null>(null);
+  const key = `${ctx.project.id}:${assetId}:${ctx.project.revision}`;
+  const cuts = cutResult?.key === key ? cutResult.value : null;
   const [busy, setBusy] = useState(false);
+  const running = useRef(false);
 
   const run = async () => {
-    if (!assetId || busy || ctx.locked) return;
+    if (!assetId || running.current || ctx.locked) return;
+    running.current = true;
     setBusy(true);
     try {
-      const result = await ctx.mediaCommand<CutReview>('review.cuts', { assetId });
-      setCuts(result);
+      const result = await ctx.mediaCommand<CutReview>('review.cuts', { projectId: ctx.project.id, assetId });
+      setCuts({ key: `${ctx.project.id}:${assetId}:${result.revision}`, value: result });
     } catch (err) {
       ctx.notify(err instanceof Error ? err.message : String(err), 'error');
     } finally {
+      running.current = false;
       setBusy(false);
     }
   };
 
   const spawnCutCards = () => {
-    if (!cuts?.cuts.length) return;
+    if (ctx.locked || !cuts?.cuts.length) return;
     const spawned = cuts.cuts.slice(0, 12).map((cut, idx) => ({
-      id: `cut-${Date.now().toString(36)}-${idx}`,
+      id: `cut-${crypto.randomUUID()}`,
       type: CANVAS_NODE_TYPES.note,
       x: node.x + node.width + 44 + (idx % 3) * 196,
       y: node.y + Math.floor(idx / 3) * 124,
@@ -133,6 +147,7 @@ function CutDetectCard({ node, ctx, incomingEdges }: Parameters<CanvasNodePlugin
           <select
             aria-label={t('参考视频')}
             value={assetId}
+            disabled={ctx.locked || busy || hasVideoEdge}
             onChange={e => { setCuts(null); ctx.updateNodeData(node.id, { assetId: e.target.value }); }}
           >
             {videos.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}

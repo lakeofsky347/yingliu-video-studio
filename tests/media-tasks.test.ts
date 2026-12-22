@@ -82,6 +82,28 @@ test('stable workflow request IDs deduplicate concurrent calls and survive a mis
   await assert.rejects(f.service.generate({...input,projectId:'another-film'}),/不同/);await assert.rejects(f.service.generate({...input,prompt:'a different request'}),/不同/);
 });
 
+test('discarding an unsubmitted canvas request serializes with task admission',async t=>{
+  const f=await fixture(t);
+  const input={clientRequestId:'canvas.in-flight',projectId:'film',expectedRevision:3,operation:'text-to-image' as const,prompt:'one paid image'};
+  let entered!:()=>void,release!:()=>void;
+  const began=new Promise<void>(resolve=>{entered=resolve;}),gate=new Promise<void>(resolve=>{release=resolve;});
+  const inspect=f.port.inspect;
+  f.port.inspect=async id=>{entered();await gate;return inspect(id);};
+  const admission=f.service.generate(input);
+  await began;
+  let discarded=false;
+  const discard=f.service.discardUnsubmittedRequest(input.projectId,input.clientRequestId,async()=>{discarded=true;});
+  try{assert.deepEqual(await f.service.list(input.projectId,input.clientRequestId),[]);}finally{release();}
+  const task=await admission;
+  await assert.rejects(discard,/已受理/);
+  assert.equal(discarded,false);
+  assert.equal((await f.service.list(input.projectId,input.clientRequestId))[0]?.id,task.id);
+  await f.service.discardUnsubmittedRequest(input.projectId,'canvas.unsent',async()=>{f.setRevision(4);});
+  await assert.rejects(f.service.generate({...input,clientRequestId:'canvas.unsent'}),/版本已变化/);
+  await settle(f.service,task.id,task=>task.phase==='ready');
+  assert.equal(f.gateway.requests.filter(r=>r.path==='/v1/images/generations').length,1);
+});
+
 
 test('temporarily unavailable credentials before submission remain safely retryable',async t=>{
   const f=await fixture(t);const credential=f.registry.credential.bind(f.registry);let reads=0;

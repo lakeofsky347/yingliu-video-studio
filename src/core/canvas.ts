@@ -10,6 +10,7 @@ import {
   type CanvasPortKind,
 } from '../shared/canvas-types.ts';
 import type { StudioLocale } from '../shared/localization.ts';
+import { assertProductionOperation, assetOrigin, productionMode, usesVideoVisual } from './production-policy.ts';
 
 const SHOT_X = 360;
 const SHOT_Y = 120;
@@ -44,6 +45,23 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+const validId = (value: unknown): value is string => typeof value === 'string' && !!value.trim() && !['__proto__', 'constructor', 'prototype'].includes(value) && !value.includes('\0');
+const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+const validBounds = (r: Record<string, unknown>) => finite(r.x) && finite(r.y) && finite(r.width) && r.width > 0 && finite(r.height) && r.height > 0;
+const validNode = (r: unknown): r is CanvasNodeRecord => isPlainRecord(r) && validId(r.id) && validId(r.type) && validBounds(r) && isPlainRecord(r.data) && (r.frameId === undefined || validId(r.frameId)) && (r.refId === undefined || validId(r.refId)) && (r.zIndex === undefined || finite(r.zIndex)) && [r.locked, r.collapsed].every(v => v === undefined || typeof v === 'boolean');
+const validEdge = (r: unknown): r is CanvasEdgeRecord => isPlainRecord(r) && [r.id, r.fromNode, r.toNode, r.fromPort, r.toPort].every(validId) && typeof r.kind === 'string' && ['shot', 'image', 'video', 'audio', 'text', 'prompt', 'depth', 'any'].includes(r.kind) && (r.role === undefined || typeof r.role === 'string' && ['asset', 'reference', 'first_frame', 'last_frame', 'sequence', 'data'].includes(r.role));
+const validFrame = (r: unknown): r is CanvasFrameRecord => isPlainRecord(r) && validId(r.id) && typeof r.title === 'string' && validBounds(r) && (r.color === undefined || typeof r.color === 'string' && ['neutral', 'blue', 'violet', 'amber', 'green', 'rose'].includes(r.color)) && (r.collapsed === undefined || typeof r.collapsed === 'boolean');
+const uniqueIds = (records: readonly {id: string}[]) => new Set(records.map(r => r.id)).size === records.length;
+
+/** Reject malformed canvas writes before they can poison subsequent reads. */
+export function assertCanvasDocument(raw: unknown): asserts raw is CanvasDocumentV1 {
+  if (!isValidCanvasDoc(raw) || !raw.nodes.every(validNode) || !raw.edges.every(validEdge) || !raw.frames.every(validFrame) || !uniqueIds([...raw.nodes, ...raw.frames]) || !uniqueIds(raw.edges) || raw.sequenceNodeId !== CANVAS_SEQUENCE_NODE_ID) throw new Error('画布数据格式无效');
+  const nodeIds = new Set(raw.nodes.map(n => n.id));
+  const frameIds = new Set(raw.frames.map(f => f.id));
+  if (raw.nodes.some(n => n.frameId && !frameIds.has(n.frameId)) || raw.edges.some(e => !nodeIds.has(e.fromNode) || !nodeIds.has(e.toNode) || e.fromNode === e.toNode)) throw new Error('画布包含无效节点或连线引用');
+  if (raw.viewport !== undefined && (!isPlainRecord(raw.viewport) || !finite(raw.viewport.x) || !finite(raw.viewport.y) || !finite(raw.viewport.zoom) || raw.viewport.zoom <= 0)) throw new Error('画布视口无效');
+}
+
 /** Strict port compatibility check used for wire snapping, DAG checks and drop-wire-to-create. */
 export function isPortCompatible(fromKind: CanvasPortKind, toKind: CanvasPortKind): boolean {
   if (fromKind === 'any' || toKind === 'any') return true;
@@ -76,6 +94,75 @@ export function hasCycle(edges: readonly CanvasEdgeRecord[], fromNode: string, t
     }
   }
   return false;
+}
+
+/** Resolve only project-backed outputs. A candidate/task identifier is never an asset. */
+export function resolveCanvasOutputAsset(project: VideoProject, node: CanvasNodeRecord, assets?: ReadonlyMap<string, Asset>): Asset | undefined {
+  const aiKinds: Record<string, Asset['kind']> = {
+    [CANVAS_NODE_TYPES.aiImageGen]: 'image', [CANVAS_NODE_TYPES.aiVideoGen]: 'video',
+    [CANVAS_NODE_TYPES.aiLipSync]: 'video', [CANVAS_NODE_TYPES.aiAudioGen]: 'audio',
+  };
+  const kind = aiKinds[node.type];
+  const id = kind && Object.hasOwn(node.data, 'outputAssetId') ? node.data.outputAssetId : node.refId ?? node.id;
+  if (typeof id !== 'string' || !id) return undefined;
+  const asset = assets ? assets.get(id) : project.assets.find(a => a.id === id);
+  if (!asset) return undefined;
+  if (!kind) return node.id === asset.id && node.type === assetNodeType(asset.kind) ? asset : undefined;
+  if (asset.kind !== kind) return undefined;
+  if (kind === 'audio') return asset.provenance?.usage !== 'reference_only' ? asset : undefined;
+  const taskId = asset.generation?.taskId;
+  const applications = project.extensions.mediaApplications;
+  const receipt = taskId && isPlainRecord(applications) && Object.hasOwn(applications, taskId) ? applications[taskId] : undefined;
+  return assetOrigin(asset) === 'model_generation' && isPlainRecord(receipt) && Array.isArray(receipt.assetIds) && receipt.assetIds.includes(asset.id) ? asset : undefined;
+}
+
+type BindingRole = 'asset' | 'reference' | 'audio' | 'video';
+interface ShotBinding { shotId: string; assetId: string; role: BindingRole }
+function bindingKey(binding: ShotBinding): string { return JSON.stringify([binding.shotId, binding.assetId, binding.role]); }
+function bindingRole(asset: Asset): BindingRole { return asset.kind === 'audio' || asset.kind === 'video' ? asset.kind : 'asset'; }
+function isShotAsset(asset: Asset | undefined): boolean { return asset?.kind === 'image' || asset?.kind === 'text'; }
+function projectBindingEdges(project: VideoProject, assets = new Map(project.assets.map(a => [a.id, a]))): CanvasEdgeRecord[] {
+  const edges = new Map<string, CanvasEdgeRecord>();
+  const add = (shotId: string, assetId: string, role: BindingRole) => {
+    const asset = assets.get(assetId);
+    if (!asset) return;
+    const fromPort = `${asset.kind}-out`;
+    const toPort = role === 'reference' && asset.kind === 'image' ? 'reference-in' : `${asset.kind}-in`;
+    const id = edgeId(assetId, fromPort, shotId, role === 'reference' ? 'reference-in' : toPort);
+    edges.set(id, { id, fromNode: assetId, fromPort, toNode: shotId, toPort, kind: asset.kind, role: role === 'reference' ? 'reference' : 'asset' });
+  };
+  for (const shot of project.shots) {
+    for (const id of shot.assetIds) if (isShotAsset(assets.get(id))) add(shot.id, id, 'asset');
+    for (const id of shot.referenceIds) add(shot.id, id, 'reference');
+  }
+  for (const clip of project.audioClips ?? []) if (clip.shotId) add(clip.shotId, clip.assetId, 'audio');
+  for (const clip of project.videoClips ?? []) add(clip.shotId, clip.assetId, 'video');
+  return [...edges.values()];
+}
+
+function resolveShotBinding(project: VideoProject, nodes: Map<string, CanvasNodeRecord>, edge: CanvasEdgeRecord, assets: ReadonlyMap<string, Asset>, shotIds: ReadonlySet<string>): ShotBinding | undefined {
+  const node = nodes.get(edge.fromNode);
+  if (!node || !shotIds.has(edge.toNode)) return undefined;
+  const asset = resolveCanvasOutputAsset(project, node, assets);
+  if (!asset || asset.kind !== edge.kind || ![`${asset.kind}-out`, 'out', 'ref'].includes(edge.fromPort)) return undefined;
+  const reference = edge.role === 'reference' || ['reference', 'reference-in'].includes(edge.toPort);
+  if (reference && ['reference','reference-in',`${asset.kind}-in`].includes(edge.toPort)) return {shotId: edge.toNode, assetId: asset.id, role: 'reference'};
+  if (edge.role !== 'asset' && !(edge.kind === 'text' && edge.toPort === 'text-in') && edge.toPort !== 'asset') return undefined;
+  if (![`${asset.kind}-in`, 'asset'].includes(edge.toPort)) return undefined;
+  return {shotId: edge.toNode, assetId: asset.id, role: bindingRole(asset)};
+}
+
+function projectBindingKeys(project: VideoProject, assets: ReadonlyMap<string, Asset>): Set<string> {
+  const keys = new Set<string>();
+  const add = (shotId: string, assetId: string, role: BindingRole) => keys.add(bindingKey({shotId, assetId, role}));
+  for (const shot of project.shots) {
+    // Older projects may reference media as scene assets without scheduling playback.
+    for (const assetId of shot.assetIds) if (isShotAsset(assets.get(assetId))) add(shot.id, assetId, 'asset');
+    for (const assetId of shot.referenceIds) add(shot.id, assetId, 'reference');
+  }
+  for (const clip of project.audioClips ?? []) if (clip.shotId) add(clip.shotId, clip.assetId, 'audio');
+  for (const clip of project.videoClips ?? []) add(clip.shotId, clip.assetId, 'video');
+  return keys;
 }
 
 /** Synthesize a deterministic CanvasDocumentV1 from legacy project shots, assets and graph fields. */
@@ -132,37 +219,7 @@ export function synthesizeCanvasDocument(project: VideoProject): CanvasDocumentV
     data: {},
   });
 
-  // Asset -> Shot edges
-  for (const shot of project.shots) {
-    for (const aid of shot.assetIds) {
-      const asset = project.assets.find(item => item.id === aid);
-      if (!asset) continue;
-      const kind: CanvasPortKind = asset.kind === 'image' ? 'image' : asset.kind === 'video' ? 'video' : asset.kind === 'audio' ? 'audio' : 'text';
-      edges.push({
-        id: edgeId(aid, 'out', shot.id, 'asset'),
-        fromNode: aid,
-        fromPort: 'out',
-        toNode: shot.id,
-        toPort: 'asset',
-        kind,
-        role: 'asset',
-      });
-    }
-    for (const rid of shot.referenceIds) {
-      const asset = project.assets.find(item => item.id === rid);
-      if (!asset) continue;
-      const kind: CanvasPortKind = asset.kind === 'image' ? 'image' : asset.kind === 'video' ? 'video' : asset.kind === 'audio' ? 'audio' : 'text';
-      edges.push({
-        id: edgeId(rid, 'ref', shot.id, 'reference'),
-        fromNode: rid,
-        fromPort: 'ref',
-        toNode: shot.id,
-        toPort: 'reference',
-        kind,
-        role: 'reference',
-      });
-    }
-  }
+  edges.push(...projectBindingEdges(project));
 
   // Shot sequence chain edges
   const rawEdges = Array.isArray(project.extensions?.graphEdges)
@@ -174,11 +231,11 @@ export function synthesizeCanvasDocument(project: VideoProject): CanvasDocumentV
       if (typeof e?.from !== 'string' || typeof e?.to !== 'string') continue;
       if (!validIds.has(e.from) || !validIds.has(e.to)) continue;
       edges.push({
-        id: edgeId(e.from, 'next', e.to, 'prev'),
+        id: edgeId(e.from, 'seq-out', e.to, 'seq-in'),
         fromNode: e.from,
-        fromPort: 'next',
+        fromPort: 'seq-out',
         toNode: e.to,
-        toPort: 'prev',
+        toPort: 'seq-in',
         kind: 'shot',
         role: 'sequence',
       });
@@ -188,11 +245,11 @@ export function synthesizeCanvasDocument(project: VideoProject): CanvasDocumentV
       const from = project.shotOrder[i]!;
       const to = project.shotOrder[i + 1] ?? CANVAS_SEQUENCE_NODE_ID;
       edges.push({
-        id: edgeId(from, 'next', to, 'prev'),
+        id: edgeId(from, 'seq-out', to, 'seq-in'),
         fromNode: from,
-        fromPort: 'next',
+        fromPort: 'seq-out',
         toNode: to,
-        toPort: 'prev',
+        toPort: 'seq-in',
         kind: 'shot',
         role: 'sequence',
       });
@@ -233,7 +290,18 @@ function isValidCanvasDoc(raw: unknown): raw is CanvasDocumentV1 {
 export function readCanvasDocument(project: VideoProject): CanvasDocumentV1 {
   const raw = project.extensions?.canvas;
   if (!isValidCanvasDoc(raw)) return synthesizeCanvasDocument(project);
-  return structuredClone(raw);
+  const canvas = structuredClone(raw);
+  const ids = new Set<string>();
+  canvas.nodes = canvas.nodes.filter(n => validNode(n) && !ids.has(n.id) && !!ids.add(n.id));
+  canvas.frames = canvas.frames.filter(f => validFrame(f) && !ids.has(f.id) && !!ids.add(f.id));
+  const frameIds = new Set(canvas.frames.map(f => f.id));
+  const nodeIds = new Set(canvas.nodes.map(n => n.id));
+  const edgeIds = new Set<string>();
+  canvas.nodes = canvas.nodes.map(n => n.frameId && !frameIds.has(n.frameId) ? {...n, frameId: undefined} : n);
+  canvas.edges = canvas.edges.filter(e => validEdge(e) && nodeIds.has(e.fromNode) && nodeIds.has(e.toNode) && e.fromNode !== e.toNode && !edgeIds.has(e.id) && !!edgeIds.add(e.id));
+  canvas.sequenceNodeId = CANVAS_SEQUENCE_NODE_ID;
+  if (canvas.viewport && (!finite(canvas.viewport.x) || !finite(canvas.viewport.y) || !finite(canvas.viewport.zoom) || canvas.viewport.zoom <= 0)) delete canvas.viewport;
+  return canvas;
 }
 
 /**
@@ -256,17 +324,27 @@ export function reconcileCanvasWithProject(project: VideoProject): CanvasDocumen
     CANVAS_NODE_TYPES.assetVideo,
   ]);
 
+  // Recover canonical backing identities from malformed earlier canvas records.
+  const canonicalTypes = new Map(project.assets.map(a => [a.id, assetNodeType(a.kind)]));
+  for (const shot of project.shots) canonicalTypes.set(shot.id, CANVAS_NODE_TYPES.shot);
+  canonicalTypes.set(CANVAS_SEQUENCE_NODE_ID, CANVAS_NODE_TYPES.filmOutput);
+  canvas.nodes = canvas.nodes.map(node => {
+    const type = canonicalTypes.get(node.id);
+    return type ? {...node, type, refId: node.id === CANVAS_SEQUENCE_NODE_ID ? undefined : node.id} : node;
+  });
+
   // Drop projected nodes whose backing shot/asset no longer exists
   canvas.nodes = canvas.nodes.filter(node => {
-    if (node.type === CANVAS_NODE_TYPES.shot) return shotIds.has(node.refId ?? node.id);
+    if (node.type === CANVAS_NODE_TYPES.shot) return shotIds.has(node.id);
     if (
       node.type === CANVAS_NODE_TYPES.assetImage ||
       node.type === CANVAS_NODE_TYPES.assetText ||
       node.type === CANVAS_NODE_TYPES.assetAudio ||
       node.type === CANVAS_NODE_TYPES.assetVideo
     ) {
-      return assetIds.has(node.refId ?? node.id);
+      return assetIds.has(node.id);
     }
+    if (node.type === CANVAS_NODE_TYPES.filmOutput) return node.id === CANVAS_SEQUENCE_NODE_ID;
     return true;
   });
 
@@ -343,43 +421,38 @@ export function reconcileCanvasWithProject(project: VideoProject): CanvasDocumen
   // Prune dangling edges
   canvas.edges = canvas.edges.filter(edge => nodeById.has(edge.fromNode) && nodeById.has(edge.toNode));
 
-  // Sync projected asset->shot edges from shot.assetIds / referenceIds when added outside canvas
-  const existingKeys = new Set(canvas.edges.map(e => `${e.fromNode}\0${e.toNode}\0${e.role ?? ''}`));
-  const nonProjectedAssetEdgeFilter = (e: CanvasEdgeRecord) => {
-    const from = nodeById.get(e.fromNode);
-    const to = nodeById.get(e.toNode);
-    if (!from || !to) return false;
-    if (to.type === CANVAS_NODE_TYPES.shot && from.type.startsWith('asset/') && (e.role === 'asset' || e.role === 'reference')) {
-      const shot = project.shots.find(s => s.id === (to.refId ?? to.id));
-      if (!shot) return false;
-      const list = e.role === 'reference' ? shot.referenceIds : shot.assetIds;
-      return list.includes(from.refId ?? from.id);
-    }
-    return true;
-  };
-  canvas.edges = canvas.edges.filter(nonProjectedAssetEdgeFilter);
+  // The legacy main chain is authoritative even when the canvas was saved before
+  // an external timeline edit. Retain other plugin edges and spatial metadata.
+  const sequence = synthesizeCanvasDocument(project).edges.filter(e => e.role === 'sequence');
+  canvas.edges = [...canvas.edges.filter(e => e.role !== 'sequence'), ...sequence];
 
-  for (const shot of project.shots) {
-    for (const [role, ids] of [['asset', shot.assetIds], ['reference', shot.referenceIds]] as const) {
-      for (const aid of ids) {
-        const key = `${aid}\0${shot.id}\0${role}`;
-        if (existingKeys.has(key) && canvas.edges.some(e => e.fromNode === aid && e.toNode === shot.id && e.role === role)) continue;
-        const asset = project.assets.find(item => item.id === aid);
-        if (!asset || !nodeById.has(aid)) continue;
-        const kind: CanvasPortKind = asset.kind === 'image' ? 'image' : asset.kind === 'video' ? 'video' : asset.kind === 'audio' ? 'audio' : 'text';
-        canvas.edges.push({
-          id: edgeId(aid, role === 'reference' ? 'ref' : 'out', shot.id, role),
-          fromNode: aid,
-          fromPort: role === 'reference' ? 'ref' : 'out',
-          toNode: shot.id,
-          toPort: role,
-          kind,
-          role,
-        });
-      }
+  // Keep explicit AI and asset aliases for actual bindings; project edits remain authoritative.
+  const assets = new Map(project.assets.map(asset => [asset.id, asset]));
+  const actual = projectBindingKeys(project, assets);
+  const represented = new Set<string>();
+  const shadowedVideoEdges = new Set<string>();
+  canvas.edges = canvas.edges.flatMap(edge => {
+    const binding = resolveShotBinding(project, nodeById, edge, assets, shotIds);
+    if (!binding) return [edge];
+    const key = bindingKey(binding);
+    if (!actual.has(key)) return [];
+    represented.add(key);
+    // A pending AI wire and an adopted clip can project two wires for a single video input.
+    if (binding.role === 'video' && edge.fromNode !== binding.assetId) {
+      shadowedVideoEdges.add(edgeId(binding.assetId, 'video-out', binding.shotId, 'video-in'));
     }
+    return [{...edge, fromPort: ['out', 'ref'].includes(edge.fromPort) ? `${edge.kind}-out` : edge.fromPort,
+      toPort: binding.role === 'reference' && edge.kind === 'image' ? 'reference-in' : ['asset','reference'].includes(edge.toPort) ? `${edge.kind}-in` : edge.toPort}];
+  });
+  canvas.edges = canvas.edges.filter(edge => !(edge.role === 'asset' && edge.kind === 'video' &&
+    edge.id === edgeId(edge.fromNode, 'video-out', edge.toNode, 'video-in') && shadowedVideoEdges.has(edge.id)));
+  const edgeIds = new Set(canvas.edges.map(edge => edge.id));
+  for (const edge of projectBindingEdges(project, assets)) {
+    const binding = resolveShotBinding(project, nodeById, edge, assets, shotIds);
+    if (!binding || represented.has(bindingKey(binding))) continue;
+    if (!edgeIds.has(edge.id)) { canvas.edges.push(edge); edgeIds.add(edge.id); }
+    represented.add(bindingKey(binding));
   }
-
   return canvas;
 }
 
@@ -414,6 +487,7 @@ export function applyCanvasToProject(
   canvas: CanvasDocumentV1,
   options: { syncSequence?: boolean; syncBindings?: boolean } = {},
 ): VideoProject {
+  assertCanvasDocument(canvas);
   const syncSequence = options.syncSequence ?? true;
   const syncBindings = options.syncBindings ?? true;
   const next = structuredClone(project);
@@ -435,27 +509,58 @@ export function applyCanvasToProject(
   next.graph = { positions, groups };
 
   if (syncBindings) {
-    const nodeMap = new Map(canvas.nodes.map(n => [n.id, n]));
-    next.shots = next.shots.map(shot => {
-      const boundAssets = new Set<string>();
-      const boundRefs = new Set<string>();
-      for (const edge of canvas.edges) {
-        if (edge.toNode !== shot.id) continue;
-        const sourceNode = nodeMap.get(edge.fromNode);
-        if (!sourceNode || !sourceNode.type.startsWith('asset/')) continue;
-        const assetId = sourceNode.refId ?? sourceNode.id;
-        if (!assetIds.has(assetId)) continue;
-        if (edge.role === 'reference' || edge.toPort === 'reference') boundRefs.add(assetId);
-        else if (edge.role === 'asset' || edge.toPort === 'asset') {
-          // Only image and text assets enter shot.assetIds; videos/audio bind via videoClips/audioClips
-          const asset = next.assets.find(a => a.id === assetId);
-          if (asset && asset.kind !== 'audio' && asset.kind !== 'video') boundAssets.add(assetId);
-        }
+    const assets = new Map(next.assets.map(asset => [asset.id, asset]));
+    const shots = new Map(next.shots.map(shot => [shot.id, shot]));
+    const actual = projectBindingKeys(next, assets);
+    const bindings = (doc: CanvasDocumentV1) => {
+      const nodes = new Map(doc.nodes.map(n => [n.id, n]));
+      const result = new Map<string, ShotBinding>();
+      for (const edge of doc.edges) {
+        const binding = resolveShotBinding(project, nodes, edge, assets, shotIds);
+        if (binding) result.set(bindingKey(binding), binding);
       }
-      return { ...shot, assetIds: [...boundAssets], referenceIds: [...boundRefs] };
-    });
+      return result;
+    };
+    const previous = bindings(reconcileCanvasWithProject(project));
+    const desired = bindings(canvas);
+    for (const [key, binding] of previous) {
+      if (desired.has(key) || !actual.has(key)) continue;
+      const shot = shots.get(binding.shotId)!;
+      if (binding.role === 'reference') shot.referenceIds = shot.referenceIds.filter(id => id !== binding.assetId);
+      if (binding.role === 'asset') shot.assetIds = shot.assetIds.filter(id => id !== binding.assetId);
+      if (binding.role === 'audio') next.audioClips = next.audioClips?.filter(c => c.shotId !== shot.id || c.assetId !== binding.assetId);
+      if (binding.role === 'video') next.videoClips = next.videoClips?.filter(c => c.shotId !== shot.id || c.assetId !== binding.assetId);
+    }
+    for (const [key, binding] of desired) {
+      if (actual.has(key)) continue;
+      const shot = shots.get(binding.shotId)!;
+      const asset = assets.get(binding.assetId)!;
+      if (binding.role === 'reference') {
+        if (asset.kind !== 'image') throw new Error('镜头参考端口仅支持图片');
+        shot.referenceIds.push(asset.id);
+        continue;
+      }
+      if (asset.provenance?.usage === 'reference_only') throw new Error('参考专用资产不能进入成片素材或轨道');
+      if (asset.kind === 'image' && assetOrigin(asset) === 'model_generation') assertProductionOperation(next, 'image', [shot.id]);
+      if (binding.role === 'asset') { shot.assetIds.push(asset.id); continue; }
+      if (!asset.path || !Number.isFinite(asset.duration) || asset.duration! <= 0) throw new Error('媒体素材缺少有效文件或时长');
+      if (binding.role === 'audio') {
+        const seconds = shot.durationFrames * next.target.fps.den / next.target.fps.num;
+        next.audioClips = [...(next.audioClips ?? []), {id: makeId('canvas-audio'), assetId: asset.id, shotId: shot.id, role: 'sfx', startSeconds: 0, trimStart: 0, trimEnd: Math.min(asset.duration!, seconds), volume: 1, fadeIn: 0, fadeOut: 0}];
+        next.target.audioMode = 'mixed';
+      } else {
+        assertProductionOperation(next, 'video', [shot.id]);
+        const origin = assetOrigin(asset);
+        if (origin === 'code_render') {
+          if (productionMode(next) !== 'hybrid') throw new Error('代码渲染视频需要混合制作许可');
+          assertProductionOperation(next, 'code', [shot.id]);
+        } else if (origin !== 'model_generation' && !next.productionPolicy?.allowImportedVideo) throw new Error('当前制作许可不允许导入视频进入成片');
+        if (next.videoClips?.some(c => c.shotId === shot.id)) throw new Error('镜头已有视频片段，请先解除其连线');
+        if (shot.visual?.kind !== 'hybrid') shot.visual = {kind: origin === 'model_generation' ? 'model_video' : 'imported_video'};
+        next.videoClips = [...(next.videoClips ?? []), {id: makeId('canvas-video'), assetId: asset.id, shotId: shot.id, trimStart: 0, trimEnd: asset.duration, speed: 1, fit: 'cover', audio: 'mute'}];
+      }
+    }
   }
-
   if (syncSequence) {
     const { order, graphEdges } = deriveShotSequence(shotIds, canvas.edges);
     next.shotOrder = order;
@@ -479,7 +584,18 @@ export function promoteDraftShotToSequence(
   if (!draft) throw new Error('找不到备选镜头草稿节点');
 
   const fps = project.target.fps;
-  const shot: Shot = defaultShot(project.shots.length, fps, locale);
+  const stored = isPlainRecord(draft.data.sourceShot) ? draft.data.sourceShot as unknown as Shot : undefined;
+  const restore = stored && stored.id === draft.data.sourceShotId && validId(stored.id) && !canvas.nodes.some(n => n.id === stored.id) && !canvas.frames.some(f => f.id === stored.id);
+  const shot: Shot = restore ? structuredClone(stored) : defaultShot(project.shots.length, fps, locale);
+  const mode = productionMode(project);
+  const baseMode = mode === 'hybrid' ? project.productionPolicy?.baseMode : mode;
+  const permitted = (operation: 'code' | 'video') => baseMode === (operation === 'code' ? 'code_animation' : 'model_video') || mode === 'hybrid' && project.productionPolicy?.hybridGrants?.some(g => g.shotIds.includes(shot.id) && g.operations.includes(operation));
+  if (!restore || mode !== 'hybrid' || !shot.visual || shot.visual.kind === 'unresolved' || (shot.visual.kind === 'code' || shot.visual.kind === 'hybrid') && !permitted('code') || usesVideoVisual(shot) && !permitted('video')) {
+    shot.visual = {kind: baseMode === 'code_animation' ? 'code' : baseMode === 'model_video' ? 'model_video' : 'unresolved'};
+  }
+  const validAssets = new Set(project.assets.map(a => a.id));
+  shot.assetIds = shot.assetIds.filter(id => validAssets.has(id));
+  shot.referenceIds = shot.referenceIds.filter(id => validAssets.has(id));
   if (typeof draft.data.title === 'string' && draft.data.title.trim()) shot.title = draft.data.title.trim();
   if (typeof draft.data.intent === 'string') shot.intent = draft.data.intent;
   if (typeof draft.data.text === 'string') shot.params.text = draft.data.text;
@@ -489,6 +605,19 @@ export function promoteDraftShotToSequence(
   }
 
   let next = addShot(project, shot, project.shotOrder.at(-1), locale);
+  if (restore) {
+    const clips = draft.data.sourceClips as Pick<VideoProject, 'audioClips' | 'videoClips' | 'subtitles'> | undefined;
+    next.audioClips = [...(next.audioClips ?? []), ...(clips?.audioClips ?? []).filter(c => c.shotId === shot.id && validAssets.has(c.assetId))];
+    const videoClips = (clips?.videoClips ?? []).filter(c => c.shotId === shot.id && validAssets.has(c.assetId));
+    const videoAsset = project.assets.find(a => a.id === videoClips[0]?.assetId);
+    const origin = videoAsset ? assetOrigin(videoAsset) : undefined;
+    if (!usesVideoVisual(shot) || origin === 'model_generation' || origin !== undefined && origin !== 'code_render' && project.productionPolicy?.allowImportedVideo || origin === 'code_render' && mode === 'hybrid' && permitted('code')) {
+      next.videoClips = [...(next.videoClips ?? []), ...videoClips];
+      if (usesVideoVisual(shot) && videoAsset && shot.visual?.kind !== 'hybrid') shot.visual = {kind: origin === 'model_generation' ? 'model_video' : 'imported_video'};
+      next.shots.find(s => s.id === shot.id)!.visual = shot.visual;
+    }
+    next.subtitles = [...(next.subtitles ?? []), ...(clips?.subtitles ?? []).filter(c => c.shotId === shot.id)];
+  }
   const updatedCanvas = reconcileCanvasWithProject(next);
   // Position new shot node where draft was and remove draft node
   updatedCanvas.nodes = updatedCanvas.nodes
@@ -502,16 +631,17 @@ export function promoteDraftShotToSequence(
     const from = next.shotOrder[i]!;
     const to = next.shotOrder[i + 1] ?? CANVAS_SEQUENCE_NODE_ID;
     updatedCanvas.edges.push({
-      id: edgeId(from, 'next', to, 'prev'),
+      id: edgeId(from, 'seq-out', to, 'seq-in'),
       fromNode: from,
-      fromPort: 'next',
+      fromPort: 'seq-out',
       toNode: to,
-      toPort: 'prev',
+      toPort: 'seq-in',
       kind: 'shot',
       role: 'sequence',
     });
   }
-  next.extensions = { ...next.extensions, canvas: updatedCanvas };
+  next.extensions = { ...next.extensions, graphEdges: next.shotOrder.map((from,i) => ({from,to:next.shotOrder[i+1] ?? CANVAS_SEQUENCE_NODE_ID})), canvas: updatedCanvas };
+  next.graph.positions[shot.id] = [Math.round(draft.x), Math.round(draft.y)];
   return next;
 }
 
@@ -537,10 +667,12 @@ export function demoteShotToDraftNode(project: VideoProject, shotId: string): Vi
       intent: shot.intent,
       text: shot.params.text,
       subtitle: shot.params.subtitle,
-      durationSeconds: Number((shot.durationFrames / fps).toFixed(2)),
+      durationSeconds: shot.durationFrames / fps,
       background: shot.params.background,
       accent: shot.params.accent,
       sourceShotId: shot.id,
+      sourceShot: structuredClone(shot),
+      sourceClips: {audioClips: project.audioClips?.filter(c => c.shotId === shotId) ?? [], videoClips: project.videoClips?.filter(c => c.shotId === shotId) ?? [], subtitles: project.subtitles?.filter(c => c.shotId === shotId) ?? []},
     },
   };
 
@@ -562,11 +694,11 @@ export function demoteShotToDraftNode(project: VideoProject, shotId: string): Vi
     const from = remainingOrder[i]!;
     const to = remainingOrder[i + 1] ?? CANVAS_SEQUENCE_NODE_ID;
     canvas.edges.push({
-      id: edgeId(from, 'next', to, 'prev'),
+      id: edgeId(from, 'seq-out', to, 'seq-in'),
       fromNode: from,
-      fromPort: 'next',
+      fromPort: 'seq-out',
       toNode: to,
-      toPort: 'prev',
+      toPort: 'seq-in',
       kind: 'shot',
       role: 'sequence',
     });

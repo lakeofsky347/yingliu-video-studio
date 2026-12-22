@@ -1,12 +1,17 @@
 import type { ClientRpc, ModelRoute, ProjectHistory, ProjectLocation, SceneSource, SessionBindings, StudioApi, StudioSnapshot, VideoProject, VideoStyle } from '../shared/types.ts';
 import { SourceDraftStore, type SourceDraft } from './source-drafts.ts';
 import {getLocale} from './i18n.ts';
+import {CANVAS_SEQUENCE_NODE_ID,type CanvasDocumentV1} from '../shared/canvas-types.ts';
+import { applyCanvasToProject, reconcileCanvasWithProject } from '../core/canvas.ts';
+import { CANVAS_NODE_TYPES } from '../shared/canvas-types.ts';
+import type { MediaTask } from '../jobs/contracts.ts';
+import { canvasMediaRequest, findCanvasMediaTask, canStartCanvasMediaRound, sameCanvasMediaInput, type CanvasMediaSubmission, type CanvasMediaRequest } from './canvas/packs/media-request.ts';
 
 export interface StudioState {
   snapshot:StudioSnapshot|null; loading:boolean; pending:boolean; previewing?:boolean; saving:boolean; dirty:boolean; conflict:boolean;
   error:string; notice:string; scheme:'light'|'dark'; selected:string|null;
   route:ModelRoute; canUndo:boolean; canRedo:boolean; history:ProjectHistory|null;
-  localImages:Record<string,string>; focusFrame:number|null; focusSerial:number;
+  localImages:Record<string,string>; focusFrame:number|null; focusNodeId:string|null; focusSerial:number;
   sourceDraft:boolean; sourceDraftCount:number; draftSerial:number;
   workspaceView:'projects'|'studio'; projects:ProjectLocation[]; libraryLoading:boolean;
   sessionBindings:SessionBindings; relationPending:boolean;
@@ -26,7 +31,7 @@ export class RpcStudioApi implements StudioApi {
 
 /** The plugin owns drafts and polling across DSH page navigation. */
 export class StudioController {
-  private state:StudioState={snapshot:null,loading:true,pending:false,previewing:false,saving:false,dirty:false,conflict:false,error:'',notice:'',scheme:'dark',selected:null,route:{provider:'',model:''},canUndo:false,canRedo:false,history:null,localImages:{},focusFrame:null,focusSerial:0,sourceDraft:false,sourceDraftCount:0,draftSerial:0,workspaceView:'projects',projects:[],libraryLoading:false,sessionBindings:{},relationPending:false,styles:[]};
+  private state:StudioState={snapshot:null,loading:true,pending:false,previewing:false,saving:false,dirty:false,conflict:false,error:'',notice:'',scheme:'dark',selected:null,route:{provider:'',model:''},canUndo:false,canRedo:false,history:null,localImages:{},focusFrame:null,focusNodeId:null,focusSerial:0,sourceDraft:false,sourceDraftCount:0,draftSerial:0,workspaceView:'projects',projects:[],libraryLoading:false,sessionBindings:{},relationPending:false,styles:[]};
   private listeners=new Set<()=>void>(); private disposed=false;
   private saveTimer:ReturnType<typeof setTimeout>|undefined; private pollTimer:ReturnType<typeof setTimeout>|undefined;
   private editSerial=0; private savedEditSerial=0; private dirty=false; private savingPromise:Promise<void>|null=null; private saveFailed=false;
@@ -50,11 +55,14 @@ export class StudioController {
     if(changed)this.dirty=false;
     const provider=snapshot.providers.find(p=>p.id===this.state.route.provider)||snapshot.providers.find(p=>p.models.length);
     const model=provider?.models.find(m=>m.id===this.state.route.model)||provider?.models[0],selected=this.state.selected;
+    const canvas=project?.extensions?.canvas as Partial<CanvasDocumentV1>|undefined;
+    const hasSelection=!!project&&(!selected||selected===CANVAS_SEQUENCE_NODE_ID||project.shots.some(s=>s.id===selected)||project.assets.some(a=>a.id===selected)
+      ||(Array.isArray(canvas?.nodes)&&canvas.nodes.some(node=>node?.id===selected))||(Array.isArray(canvas?.frames)&&canvas.frames.some(frame=>frame?.id===selected)));
     this.update({snapshot:{...snapshot,project},loading:false,dirty:this.dirty,...this.draftState(project?.id),
       ...(snapshot.bindings?{sessionBindings:snapshot.bindings}:{}),
-      ...(changed?{selected:null,canUndo:false,canRedo:false,history:null,focusFrame:null,localImages:{},conflict:false}:{}),
+      ...(changed?{selected:null,canUndo:false,canRedo:false,history:null,focusFrame:null,focusNodeId:null,localImages:{},conflict:false}:{}),
       ...(conflict?{conflict:true,error:'工程已更新。本地修改仍保留，请保存本地副本后重新读取工程。'}:{}),
-      ...(!selected||project?.shots.some(s=>s.id===selected)||project?.assets.some(a=>a.id===selected)?{}:{selected:null}),
+      ...(!hasSelection?{selected:null}:{}),
       route:{provider:provider?.id||'',model:model?.id||''}});
     if(snapshot.task?.status==='running')this.schedulePoll();
   }
@@ -104,11 +112,12 @@ export class StudioController {
     const payload=typeof project==='string'?{projectId:project,...focus}:project;
     if(!await this.action('focus',payload))throw new Error(this.state.error||'工程定位未完成');
     if(payload.projectId&&this.state.snapshot?.project?.id!==payload.projectId)throw new Error('工程定位未完成，请稍后重试');
-    const selected=payload.nodeId??payload.shotId??this.state.snapshot?.focus?.nodeId??this.state.snapshot?.focus?.shotId;
+    const nodeId=payload.nodeId??this.state.snapshot?.focus?.nodeId;
+    const selected=nodeId??payload.shotId??this.state.snapshot?.focus?.shotId;
     if(selected)this.select(selected);
     const frame=payload.frame??this.state.snapshot?.focus?.frame;
-    if(frame!==undefined||payload.nodeId||this.state.snapshot?.focus?.nodeId){
-      this.update({...(frame!==undefined?{focusFrame:frame}:{}),focusSerial:this.state.focusSerial+1});
+    if(frame!==undefined||nodeId){
+      this.update({focusFrame:frame??null,focusNodeId:nodeId??null,focusSerial:this.state.focusSerial+1});
     }
     this.showStudio();
   }
@@ -254,15 +263,94 @@ export class StudioController {
     if(this.state.pending)throw new Error('已有界面操作进行中，请稍后重试');
     const projectId=this.state.snapshot?.project?.id;
     if(!projectId)throw new Error('请先创建或打开影片工程');
+    if(payload.projectId!==undefined&&payload.projectId!==projectId)throw new Error('工程已切换，请重新发起操作');
     const prepares=!['media.cancel','media.pause','workflows.pause'].includes(endpoint);
     this.actionEpoch++;this.update({pending:true});
     try{
       if(prepares){await this.flush();if(this.dirty||this.state.sourceDraft)throw new Error(this.state.error||'工程或源码草稿尚未保存，请保存后继续。');}
       if(this.state.snapshot?.project?.id!==projectId)throw new Error('工程已切换，请重新发起操作');
-      const result=await this.api.call<T>(endpoint,{...payload,projectId,...(prepares?{expectedRevision:this.serverRevision}:{})});
-      if(refreshProject){const snapshot=await this.api.call<StudioSnapshot>('current',{projectId});if(snapshot.project?.id!==projectId)throw new Error('工程刷新结果不匹配');this.accept(snapshot,true,true);await this.refreshHistory();}
+      const result=endpoint==='canvas.media.generate'
+        ? await this.submitCanvasMedia(projectId,payload as unknown as CanvasMediaSubmission) as T
+        : await this.api.call<T>(endpoint,{...payload,projectId,...(prepares?{expectedRevision:this.serverRevision}:{})});
+      if(refreshProject&&this.state.snapshot?.project?.id===projectId){
+        const snapshot=await this.api.call<StudioSnapshot>('current',{projectId});
+        if(!this.disposed&&this.state.snapshot?.project?.id===projectId){
+          if(snapshot.project?.id!==projectId)throw new Error('工程刷新结果不匹配');
+          if(this.serverRevision===null||snapshot.project.revision>=this.serverRevision){
+            this.accept(snapshot,true,true);
+            await this.refreshHistory();
+          }
+        }
+      }
       this.update({notice:'',...(!this.state.conflict?{error:''}:{})});return result;
     }catch(error){this.update({error:message(error)});throw error;}finally{this.update({pending:false});}
+  }
+  /** Reserve the node request via project CAS before any provider-facing submission. */
+  private async submitCanvasMedia(projectId:string,submission:CanvasMediaSubmission):Promise<MediaTask>{
+    const project=this.state.snapshot?.project;
+    if(!project||project.id!==projectId||submission.input?.projectId!==projectId||this.serverRevision!==project.revision||this.state.conflict)
+      throw new StudioRequestError('工程版本已变化，请刷新后生成','REVISION_CONFLICT');
+    const canvas=reconcileCanvasWithProject(project);
+    const node=canvas.nodes.find(node=>node.id===submission.nodeId);
+    if(!node||node.locked||![CANVAS_NODE_TYPES.aiImageGen,CANVAS_NODE_TYPES.aiVideoGen,CANVAS_NODE_TYPES.aiLipSync].some(type=>type===node.type))
+      throw new Error('生成节点已移除或锁定');
+    const previous=canvasMediaRequest(node,projectId);
+    if(previous?.requestId!==submission.previousRequestId)throw new StudioRequestError('节点生成请求已变化，请刷新后继续','REVISION_CONFLICT');
+    const request:CanvasMediaRequest={version:1,nodeId:node.id,requestId:submission.requestId,input:structuredClone(submission.input)};
+    if(!/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,199}$/.test(request.requestId))throw new Error('生成请求 ID 无效');
+    const sameRound=previous?.requestId===request.requestId;
+    let reservationRevision=project.revision;
+    if(sameRound&&!sameCanvasMediaInput(previous!.input,request.input))throw new Error('恢复请求的生成输入已变化，请恢复原设置');
+    let existing:MediaTask|undefined;
+    if(previous){
+      const {tasks}=await this.api.call<{tasks:MediaTask[]}>('media.list',{projectId,clientRequestId:previous.requestId});
+      existing=findCanvasMediaTask(tasks,previous);
+      if(!sameRound&&(!existing||!canStartCanvasMediaRound(existing)))throw new Error('请先恢复上一轮生成任务');
+    }
+    if(sameRound){
+      // A different workbench may have replaced the reservation since our last read.
+      const current=await this.api.call<StudioSnapshot>('current',{projectId});
+      const currentNode=current.project&&reconcileCanvasWithProject(current.project).nodes.find(item=>item.id===node.id);
+      if(current.project?.id!==projectId||current.project.revision!==project.revision||!currentNode||canvasMediaRequest(currentNode,projectId)?.requestId!==request.requestId)
+        throw new StudioRequestError('节点生成请求已变化，请刷新后继续','REVISION_CONFLICT');
+      if(existing)return existing;
+    }else{
+      node.data={...node.data,mediaRequest:request};
+      const next=applyCanvasToProject(project,canvas,{syncSequence:false,syncBindings:false});
+      let saved: StudioSnapshot;
+      try {
+        saved=await this.api.call<StudioSnapshot>('save',{projectId,project:next,expectedRevision:this.serverRevision});
+      } catch (error) {
+        // The save may have committed even when its response never arrived.
+        const current=await this.api.call<StudioSnapshot>('current',{projectId}).catch(()=>undefined);
+        if(!this.disposed&&!this.dirty&&!this.state.sourceDraft&&this.state.snapshot?.project?.id===projectId
+          &&current?.project?.id===projectId&&current.project.revision>(this.serverRevision??-1)){
+          this.accept(current);
+          await this.refreshHistory();
+        }
+        throw error;
+      }
+      const savedNode=saved.project&&reconcileCanvasWithProject(saved.project).nodes.find(item=>item.id===node.id);
+      const savedRequest=savedNode&&canvasMediaRequest(savedNode,projectId);
+      if(saved.project?.id!==projectId||!savedRequest||savedRequest.requestId!==request.requestId||!sameCanvasMediaInput(savedRequest.input,request.input)||saved.project.revision<=project.revision)
+        throw new Error('生成请求尚未确认保存，未提交生成');
+      this.accept(saved,false,true);
+      reservationRevision=saved.project.revision;
+      await this.refreshHistory();
+    }
+    if(this.disposed||this.state.snapshot?.project?.id!==projectId)throw new Error('工程已切换，生成请求未提交');
+    if(this.serverRevision!==reservationRevision)throw new StudioRequestError('工程版本已变化，请刷新后生成','REVISION_CONFLICT');
+    const exact={...request.input,clientRequestId:request.requestId,expectedRevision:reservationRevision};
+    let uploadConsentId:string|undefined;
+    if(submission.destination){
+      try{
+        const grant=await this.api.call<{uploadConsentId:string}>('media.authorize-upload',{...exact,destination:submission.destination});
+        uploadConsentId=grant.uploadConsentId;
+      }catch(error){throw new Error('上传授权未完成，未提交生成：'+message(error));}
+    }
+    if(this.disposed||this.state.snapshot?.project?.id!==projectId)throw new Error('工程已切换，生成请求未提交');
+    if(this.serverRevision!==reservationRevision)throw new StudioRequestError('工程版本已变化，请刷新后生成','REVISION_CONFLICT');
+    return this.api.call<MediaTask>('media.generate',{...exact,...(uploadConsentId?{uploadConsentId}:{})});
   }
   async generate(kind:'storyboard'|'scenes'|'modify',instruction='',shotId?:string):Promise<void>{if(this.busy)return;if(!this.state.route.provider||!this.state.route.model){this.update({error:'先选择一个 DSH 模型，再开始生成。'});return;}await this.action('generate',{kind,instruction,shotId,...this.state.route});}
   async readSource(shotId:string):Promise<SceneSource>{return this.api.call<SceneSource>('source',{shotId,projectId:this.state.snapshot?.project?.id});}

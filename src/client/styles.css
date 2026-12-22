@@ -2838,6 +2838,15 @@
   transition: box-shadow var(--vs-dur-1) var(--vs-ease-out), border-color var(--vs-dur-1) var(--vs-ease-out);
 }
 .vs-ic-node:active { cursor: grabbing; }
+.vs-ic-node-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: inherit;
+}
+.vs-ic-ai-card[data-ic-scroll] { overflow: auto; overscroll-behavior: contain; }
 .vs-ic-node.is-selected {
   border-color: var(--vs-accent);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--vs-accent) 40%, transparent), var(--vs-elev-panel);
@@ -2990,6 +2999,9 @@
   left: 50%;
   transform: translateX(-50%);
   display: inline-flex;
+  max-width: calc(100% - 24px);
+  overflow-x: auto;
+  scrollbar-width: none;
   align-items: center;
   gap: 2px;
   padding: 4px;
@@ -3001,6 +3013,7 @@
   z-index: 8;
 }
 .vs-ic-dock > i {
+  flex-shrink: 0;
   width: 1px;
   height: 16px;
   margin: 0 3px;
@@ -3815,4 +3828,29 @@
   .vs-studio .vs-clip.is-active { animation: none; }
   .vs-studio .vs-primary::after,
   .vs-studio .vs-ic-action-primary::after { display: none; }
+}
+
+/* Keep foreground controls legible when the host cannot composite translucent material. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .vs-studio, .vs-studio[data-scheme=light] {
+    --vs-glass-chrome: var(--vs-surface);
+    --vs-glass-panel: var(--vs-sidebar);
+    --vs-glass-card: var(--vs-surface);
+    --vs-glass-float: var(--vs-surface);
+    --vs-glass-node: var(--vs-surface);
+    --vs-glass-input: var(--vs-field);
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .vs-studio, .vs-studio[data-scheme=light] {
+    --vs-glass-chrome: var(--vs-surface);
+    --vs-glass-panel: var(--vs-sidebar);
+    --vs-glass-card: var(--vs-surface);
+    --vs-glass-float: var(--vs-surface);
+    --vs-glass-node: var(--vs-surface);
+    --vs-glass-input: var(--vs-field);
+    --vs-glass-blur: none;
+    --vs-glass-blur-heavy: none;
+  }
+  .vs-studio::before { display: none; }
 }

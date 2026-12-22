@@ -32,3 +32,20 @@ test('native local SFX imports once across restart, mixes into an AAC MP4 and fu
     const decoded=await exec(environment.ffmpegPath,['-v','error','-i',output.path,'-vn','-f','f32le','-ar','48000','-ac','1','pipe:1'],{encoding:'buffer',maxBuffer:1_000_000});let sum=0;for(let i=0;i<Math.min(decoded.stdout.length/4,12000);i++)sum+=decoded.stdout.readFloatLE(i*4)**2;assert.ok(Math.sqrt(sum/12000)>.005,'actual mixed sound must contain non-silent samples');
   }finally{await service.dispose();await rm(base,{recursive:true,force:true});}
 });
+
+test('canvas SFX enters the library before a wire adds it to the selected shot',{skip:!environment.ffmpegAvailable||!environment.ffprobeAvailable},async()=>{
+  const base=await mkdtemp(join(tmpdir(),'canvas-sfx-native-')),service=new StudioService(context,{baseDirectory:base});
+  try{
+    let snapshot=await call(service,'create',{productionMode:'code_animation',title:'画布音效连线'});
+    snapshot=await call(service,'audio.sfx',{expectedRevision:snapshot.project!.revision,assetOnly:true,spec:{kind:'click',durationSeconds:.2}});
+    const {shots,assets,revision}=snapshot.project!;
+    assert.equal(snapshot.project!.audioClips?.length??0,0);
+    const clipEdge={id:'canvas-sfx-wire',fromNode:assets.at(-1)!.id,fromPort:'audio-out',toNode:shots[0]!.id,toPort:'audio-in',kind:'audio',role:'asset'};
+    const linked=await call<{snapshot:StudioSnapshot}>(service,'canvas.mutate',{expectedRevision:revision,upsertEdges:[clipEdge]});
+    assert.equal(linked.snapshot.project!.audioClips?.length,1);
+    assert.equal(linked.snapshot.project!.audioClips?.[0]?.shotId,shots[0]!.id);
+    const removed=await call<{snapshot:StudioSnapshot}>(service,'canvas.mutate',{expectedRevision:linked.snapshot.project!.revision,removeEdgeIds:[clipEdge.id]});
+    assert.deepEqual(removed.snapshot.project!.audioClips,[]);
+    assert.deepEqual(removed.snapshot.project!.assets,assets);
+  }finally{await service.dispose();await rm(base,{recursive:true,force:true});}
+});

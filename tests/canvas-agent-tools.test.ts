@@ -69,6 +69,16 @@ test('canvas.inspect paginates nodes and canvas.mutate enforces CAS, protects sy
 
     // Protect main shot & film-output from raw deletion
     const shotId = project.shotOrder[0]!;
+    const malformed = await service.rpc('canvas.mutate', {expectedRevision:project.revision,upsertNodes:[{id:'bad',type:'spatial/note',data:[]}]});
+    assert.equal(malformed.ok,false);
+    const dangling = await service.rpc('canvas.mutate', {expectedRevision:project.revision,upsertEdges:[{fromNode:'missing',toNode:shotId}]});
+    assert.equal(dangling.ok,false);
+    const cycle = await service.rpc('canvas.mutate', {expectedRevision:project.revision,upsertEdges:[{fromNode:project.shotOrder[1],toNode:shotId}]});
+    assert.equal(cycle.ok,false);
+    const fakeShot = await service.rpc('canvas.mutate', {expectedRevision:project.revision,upsertNodes:[{id:'fake-shot',type:'storyboard/shot',refId:shotId}]});
+    assert.equal(fakeShot.ok,false);
+    const stalePage = await service.rpc('canvas.inspect', {expectedRevision:project.revision-1,offset:1});
+    assert.equal(stalePage.ok,false);
     const protectShot = await service.rpc('canvas.mutate', {
       expectedRevision: project.revision,
       removeNodeIds: [shotId],
@@ -126,6 +136,7 @@ test('canvas.inspect paginates nodes and canvas.mutate enforces CAS, protects sy
     });
     snapshot = await rpc(service, 'current');
     assert.equal(snapshot.previewRevision, arranged.revision, 'canvas.layout preserves previewRevision');
+    assert.equal(snapshot.previewContentRevision, initialPreviewRev, 'layout keeps the actual published preview revision');
 
     // Promote draft shot into sequence
     const promoted = await rpc<{ focusNodeId?: string; revision: number }>(service, 'canvas.mutate', {
@@ -135,6 +146,23 @@ test('canvas.inspect paginates nodes and canvas.mutate enforces CAS, protects sy
     assert.ok(promoted.focusNodeId);
     snapshot = await rpc(service, 'current');
     assert.equal(snapshot.project!.shotOrder.length, project.shotOrder.length + 1);
+    assert.equal(snapshot.previewContentRevision, snapshot.project!.revision, 'a promoted shot publishes a new preview');
+
+    // Round trip a custom scene through the draft shelf.
+    const source={html:'<div>Original custom scene</div>',css:'div{color:red}',js:'export function render(ctx) {}'};
+    snapshot=await rpc(service,'saveSource',{expectedRevision:snapshot.project!.revision,shotId,source,check:false});
+    const demoted=await rpc<{focusNodeId:string;revision:number}>(service,'canvas.mutate',{expectedRevision:snapshot.project!.revision,demoteShotId:shotId});
+    assert.ok(demoted.focusNodeId);
+    await rpc(service,'canvas.mutate',{expectedRevision:demoted.revision,promoteDraftNodeId:demoted.focusNodeId});
+    assert.deepEqual(await rpc(service,'source',{shotId}),source);
+
+    snapshot=await rpc(service,'current');
+    const demotedBeforeModeChange=await rpc<{focusNodeId:string;revision:number}>(service,'canvas.mutate',{expectedRevision:snapshot.project!.revision,demoteShotId:shotId});
+    const modeChanged=await service.setProductionPolicy({expectedRevision:demotedBeforeModeChange.revision,mode:'model_video'});
+    await rpc(service,'canvas.mutate',{expectedRevision:modeChanged.project!.revision,promoteDraftNodeId:demotedBeforeModeChange.focusNodeId});
+    snapshot=await rpc(service,'current');
+    assert.equal(snapshot.project!.shots.find(s=>s.id===shotId)?.visual?.kind,'model_video');
+    assert.equal((await service.rpc('source',{shotId})).ok,false,'model-video promotion must not restore executable animation source');
   } finally {
     await service.dispose();
     await rm(base, { recursive: true, force: true });
@@ -200,4 +228,22 @@ test('video_canvas session tool runs inspect/mutate/layout through ProjectHub an
     await hub.dispose();
     await rm(base, { recursive: true, force: true });
   }
+});
+
+test('the workbench may discard an unsubmitted canvas request without reviving it on undo',async t=>{
+  localRenderer(t);
+  const base=await mkdtemp(join(tmpdir(),'canvas-request-hub-')),hub=new ProjectHub(context,{baseDirectory:base});
+  try{
+    const created=await hub.call<StudioSnapshot>('create',{title:'生成请求',productionMode:'code_animation'});
+    const projectId=created.project!.id,nodeId='ai-image',requestId='unsubmitted';
+    const mediaRequest={version:1,nodeId,requestId,input:{projectId,prompt:'太阳',operation:'text-to-image'}};
+    const added=await hub.call<StudioSnapshot>('canvas.mutate',{projectId,expectedRevision:created.project!.revision,upsertNodes:[{id:nodeId,type:'ai/image-gen'}]});
+    const saved=await hub.call<StudioSnapshot>('canvas.mutate',{projectId,expectedRevision:added.project!.revision,upsertNodes:[{id:nodeId,type:'ai/image-gen',data:{mediaRequest}}]});
+    await hub.call('media.discard-canvas-request',{projectId,nodeId,clientRequestId:requestId,expectedRevision:saved.project!.revision});
+    const current=await hub.call<StudioSnapshot>('current',{projectId});
+    const inspect=async()=>(await hub.call<{nodes:{id:string;data:Record<string,unknown>}[]}>('canvas.inspect',{projectId})).nodes.find(node=>node.id===nodeId);
+    assert.ok(!(await inspect())?.data.mediaRequest);
+    await hub.call('undo',{projectId,expectedRevision:current.project!.revision});
+    assert.ok(!(await inspect())?.data.mediaRequest);
+  }finally{await hub.dispose();await rm(base,{recursive:true,force:true});}
 });

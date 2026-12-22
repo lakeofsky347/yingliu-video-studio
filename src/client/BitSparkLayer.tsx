@@ -38,17 +38,19 @@ export function BitSparkLayer({
     const canvas = canvasRef.current;
     if (!studio || !canvas) return;
 
+    let pixelRatio = 1;
     const resize = () => {
+      if (!particlesRef.current.length) return;
       const rect = studio.getBoundingClientRect();
-      const dpr = Math.max(1, window.devicePixelRatio || 1);
-      const w = Math.max(1, Math.round(rect.width * dpr));
-      const h = Math.max(1, Math.round(rect.height * dpr));
+      // Decorative particles need only a bounded backing store, even on large HiDPI monitors.
+      pixelRatio = Math.min(2, window.devicePixelRatio || 1, Math.sqrt(4_000_000 / Math.max(1, rect.width * rect.height)));
+      const w = Math.max(1, Math.round(rect.width * pixelRatio));
+      const h = Math.max(1, Math.round(rect.height * pixelRatio));
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
       }
     };
-    resize();
 
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
     ro?.observe(studio);
@@ -56,15 +58,19 @@ export function BitSparkLayer({
     const stopLoop = () => {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       rafRef.current = 0;
+      lastTimeRef.current = 0;
+      particlesRef.current = [];
+      canvas.width = 1;
+      canvas.height = 1;
     };
 
     const tick = (now: number) => {
       const ctx = canvas.getContext('2d');
-      if (!ctx) {
+      if (!ctx || reducedMotion()) {
         stopLoop();
         return;
       }
-      const dpr = Math.max(1, window.devicePixelRatio || 1);
+      const dpr = pixelRatio;
       const dt = lastTimeRef.current ? Math.min(48, now - lastTimeRef.current) : 16.67;
       lastTimeRef.current = now;
 
@@ -76,8 +82,7 @@ export function BitSparkLayer({
         drawBitParticles(ctx, particlesRef.current);
         rafRef.current = requestAnimationFrame(tick);
       } else {
-        rafRef.current = 0;
-        lastTimeRef.current = 0;
+        stopLoop();
       }
     };
 
@@ -98,6 +103,7 @@ export function BitSparkLayer({
         ...options,
       });
       particlesRef.current = [...particlesRef.current.slice(-120), ...burst];
+      resize();
       if (!rafRef.current && typeof requestAnimationFrame === 'function') {
         lastTimeRef.current = performance.now();
         rafRef.current = requestAnimationFrame(tick);
@@ -129,5 +135,5 @@ export function BitSparkLayer({
     };
   }, [studioRef]);
 
-  return <canvas ref={canvasRef} className="vs-bit-layer" aria-hidden="true" />;
+  return <canvas ref={canvasRef} width={1} height={1} className="vs-bit-layer" aria-hidden="true" />;
 }

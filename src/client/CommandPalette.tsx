@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { reconcileCanvasWithProject } from '../core/canvas.ts';
 import type { Shot, VideoProject } from '../shared/types.ts';
 import type { InfiniteCanvasHandle } from './canvas/InfiniteCanvas.tsx';
 import { defaultCanvasRegistry } from './canvas/registry.ts';
@@ -54,32 +55,48 @@ export function CommandPalette({
   onOpenPanel,
   onExport,
 }: CommandPaletteProps) {
-  useLocale();
+  const locale = useLocale();
+  const registryVersion = useSyncExternalStore(defaultCanvasRegistry.subscribe, defaultCanvasRegistry.getVersion, defaultCanvasRegistry.getVersion);
   const [query, setQuery] = useState('');
   const wordRef = useRef<HTMLTextAreaElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const addFrameRef = useRef<number>();
+  const canModify = !busy && !locked && hasModel && !!instruction.trim() && (editScope !== 'shot' || !!selectedShot);
 
   useEffect(() => {
     if (!open) return;
     setQuery('');
-    requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
       if (mode === 'word') wordRef.current?.focus();
       else searchRef.current?.focus();
     });
+    return () => cancelAnimationFrame(frame);
   }, [open, mode]);
+  useEffect(() => () => { if (addFrameRef.current !== undefined) cancelAnimationFrame(addFrameRef.current); }, []);
+
+  function addNode(type: string) {
+    if (locked || addFrameRef.current !== undefined) return;
+    onEnsureCanvasVisible();
+    addFrameRef.current = requestAnimationFrame(() => {
+      addFrameRef.current = undefined;
+      if (canvasHandleRef.current?.addNodeAtCenter(type)) onClose();
+    });
+  }
 
   const nodeItems = useMemo(() => {
+    if (!open || mode !== 'node') return [];
     const q = query.trim().toLowerCase();
     return defaultCanvasRegistry.listNodes(undefined, { creatableOnly: true }).filter(plugin => {
       if (!q) return true;
       const haystack = [plugin.title(), plugin.description?.() || '', plugin.type, ...(plugin.searchKeywords ?? [])].join(' ').toLowerCase();
       return haystack.includes(q);
     });
-  }, [query, open]);
+  }, [query, open, mode, locale, registryVersion]);
 
   const jumpItems = useMemo(() => {
+    if (!open || mode !== 'jump') return [];
     const q = query.trim().toLowerCase();
-    const doc = canvasHandleRef.current?.getCanvasDoc();
+    const doc = reconcileCanvasWithProject(project);
     const items: { id: string; label: string; kind: string; icon: string }[] = [];
     for (const shot of project.shots) {
       items.push({ id: shot.id, label: shot.title, kind: t('镜头'), icon: 'film' });
@@ -87,25 +104,25 @@ export function CommandPalette({
     for (const asset of project.assets) {
       items.push({ id: asset.id, label: asset.name, kind: t('资产'), icon: asset.kind === 'audio' ? 'music' : asset.kind === 'video' ? 'video' : asset.kind === 'text' ? 'text' : 'image' });
     }
-    if (doc) {
-      for (const frame of doc.frames) {
-        items.push({ id: frame.id, label: frame.title, kind: t('分组'), icon: 'group' });
-      }
-      for (const node of doc.nodes) {
-        if (project.shots.some(s => s.id === node.id) || project.assets.some(a => a.id === node.id)) continue;
-        const text = typeof node.data.title === 'string' && node.data.title
-          ? node.data.title
-          : typeof node.data.text === 'string' && node.data.text
-            ? node.data.text.slice(0, 28)
-            : node.type;
-        items.push({ id: node.id, label: text, kind: t('画布节点'), icon: 'doc' });
-      }
+    const listed = new Set(items.map(item => item.id));
+    for (const frame of doc.frames) {
+      items.push({ id: frame.id, label: frame.title, kind: t('分组'), icon: 'group' });
+    }
+    for (const node of doc.nodes) {
+      if (listed.has(node.id)) continue;
+      const text = typeof node.data.title === 'string' && node.data.title
+        ? node.data.title
+        : typeof node.data.text === 'string' && node.data.text
+          ? node.data.text.slice(0, 28)
+          : node.type;
+      items.push({ id: node.id, label: text, kind: t('画布节点'), icon: 'doc' });
     }
     if (!q) return items.slice(0, 24);
     return items.filter(item => `${item.label} ${item.kind}`.toLowerCase().includes(q)).slice(0, 30);
-  }, [query, open, project, canvasHandleRef]);
+  }, [query, open, mode, project, locale]);
 
   const commands = useMemo(() => {
+    if (!open || mode !== 'command') return [];
     const q = query.trim().toLowerCase();
     const list = [
       { id: 'arrange', label: t('整理画布'), icon: 'grid', disabled: locked, run: () => { onEnsureCanvasVisible(); requestAnimationFrame(() => canvasHandleRef.current?.arrange()); } },
@@ -118,10 +135,17 @@ export function CommandPalette({
       { id: 'panel-previz', label: t('打开白模预演'), icon: 'cube', disabled: false, run: () => onOpenPanel('previz') },
       { id: 'panel-source', label: t('打开源码编辑器'), icon: 'code', disabled: false, run: () => onOpenPanel('source') },
       { id: 'export', label: t('导出成片'), icon: 'download', disabled: busy, run: onExport },
+      ...defaultCanvasRegistry.listCommands().map(command => ({
+        id: `plugin:${command.id}`,
+        label: command.label(),
+        icon: command.icon,
+        disabled: command.group === 'navigate' ? false : locked || (command.group === 'export' && busy),
+        run: () => { onEnsureCanvasVisible(); requestAnimationFrame(() => canvasHandleRef.current?.runCommand(command.id)); },
+      })),
     ];
     if (!q) return list;
     return list.filter(cmd => cmd.label.toLowerCase().includes(q));
-  }, [query, locked, busy, canvasHandleRef, onEnsureCanvasVisible, onToggleImmersive, onOpenPanel, onExport]);
+  }, [query, open, mode, locked, busy, locale, registryVersion, canvasHandleRef, onEnsureCanvasVisible, onToggleImmersive, onOpenPanel, onExport]);
 
   if (!open) return null;
 
@@ -177,9 +201,9 @@ export function CommandPalette({
             value={instruction}
             onChange={e => onInstruction(e.target.value)}
             onKeyDown={e => {
-              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+              if (!e.nativeEvent.isComposing && (e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                 e.preventDefault();
-                onModify();
+                if (canModify) onModify();
               }
             }}
           />
@@ -188,7 +212,7 @@ export function CommandPalette({
             <Button
               variant="primary"
               icon="spark"
-              disabled={busy || !instruction.trim() || (editScope === 'shot' && !selectedShot)}
+              disabled={!canModify}
               onClick={onModify}
             >
               {editScope === 'shot' ? t('修改这个镜头') : t('修改整部影片')}
@@ -207,11 +231,10 @@ export function CommandPalette({
             onChange={e => setQuery(e.target.value)}
             placeholder={mode === 'node' ? t('搜索并添加画布节点…') : mode === 'jump' ? t('搜索镜头、资产、分组或节点…') : t('搜索画布与工程命令…')}
             onKeyDown={e => {
-              if (e.key !== 'Enter') return;
+              if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+              e.preventDefault();
               if (mode === 'node' && nodeItems[0]) {
-                onEnsureCanvasVisible();
-                const created = canvasHandleRef.current?.addNodeAtCenter(nodeItems[0].type);
-                if (created) onClose();
+                addNode(nodeItems[0].type);
               } else if (mode === 'jump' && jumpItems[0]) {
                 onSelectAndFocus(jumpItems[0].id);
                 onClose();
@@ -228,11 +251,7 @@ export function CommandPalette({
                 type="button"
                 className="vs-cmd-item"
                 disabled={locked}
-                onClick={() => {
-                  onEnsureCanvasVisible();
-                  requestAnimationFrame(() => canvasHandleRef.current?.addNodeAtCenter(plugin.type));
-                  onClose();
-                }}
+                onClick={() => addNode(plugin.type)}
               >
                 <Icon name={plugin.icon} size={15} />
                 <span>

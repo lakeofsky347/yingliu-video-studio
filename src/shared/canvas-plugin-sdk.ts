@@ -60,6 +60,7 @@ export interface CanvasRuntimeContext {
   confirmAction: (options: { title: string; body?: string; confirmLabel?: string; tone?: 'danger' | 'default' }) => Promise<boolean>;
   apiCall: <T = unknown>(endpoint: string, payload?: unknown) => Promise<T>;
   refreshProject: () => Promise<boolean>;
+  /** Project-scoped RPC. The runtime verifies the originating project before executing asynchronous commands. */
   mediaCommand: <T = unknown>(endpoint: string, payload?: Record<string, unknown>, refreshProject?: boolean) => Promise<T>;
   onOpenSession?: (sessionId: string) => void;
 }
@@ -103,6 +104,15 @@ export interface CanvasToolPlugin {
   shortcut?: string;
   cursor?: string;
   order: number;
+  /** Called once when this tool becomes active. Return synchronous cleanup for switching, unregistering or unmounting. */
+  onActivate?: (ctx: CanvasRuntimeContext) => void | (() => void);
+  /** Primary click on empty canvas, in world coordinates. Called only while the tool is active and canvas is unlocked. */
+  onPointerDown?: (ctx: CanvasRuntimeContext, point: CanvasToolPointer) => void | Promise<void>;
+}
+
+export interface CanvasToolPointer {
+  x: number;
+  y: number;
 }
 
 export interface CanvasCommandPlugin {
@@ -112,7 +122,7 @@ export interface CanvasCommandPlugin {
   icon: string;
   shortcut?: string;
   group: 'edit' | 'canvas' | 'navigate' | 'export';
-  run: (ctx: CanvasRuntimeContext) => void;
+  run: (ctx: CanvasRuntimeContext) => void | Promise<void>;
 }
 
 export interface CanvasPluginPack {

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { StudioController } from '../src/client/controller.ts';
 import { createProject } from '../src/core/index.ts';
+import { synthesizeCanvasDocument } from '../src/core/canvas.ts';
 import type { StudioApi, StudioSnapshot } from '../src/shared/types.ts';
 
 function snapshot():StudioSnapshot{return {project:createProject('控制器回归','保存与导入'),root:'/test',task:null,previewUrl:null,previewRevision:null,providers:[],recent:[],environment:{browserPath:'',ffmpegPath:'',ffprobePath:'',browserAvailable:false,ffmpegAvailable:false,ffprobeAvailable:false}};}
@@ -38,6 +39,41 @@ test('project switching clears a previous session frame and failed focus stays o
   const controller=new StudioController(api);await controller.load();await controller.focusProject(first,{frame:700});assert.equal(controller.getSnapshot().focusFrame,700);
   await controller.action('create');assert.equal(controller.getSnapshot().focusFrame,null);assert.notEqual(controller.getSnapshot().snapshot!.project!.id,first);
   const current=controller.getSnapshot().snapshot!.project!.id;await assert.rejects(()=>controller.focusProject('missing',{frame:30}),/未找到/);assert.equal(controller.getSnapshot().snapshot!.project!.id,current);assert.equal(controller.getSnapshot().focusFrame,null);await controller.dispose();
+});
+
+test('canvas focus clears a previous frame and survives same-project snapshots',async()=>{
+  const state=snapshot(),project=state.project!;
+  const canvas=synthesizeCanvasDocument(project);
+  canvas.nodes.push({id:'review-note',type:'spatial/note',x:0,y:0,width:200,height:120,data:{text:'Review'}});
+  project.extensions={...project.extensions,canvas};
+  const api={async call(endpoint:string){if(['catalog','focus','current'].includes(endpoint))return structuredClone(state);throw new Error(endpoint);}} as StudioApi;
+  const controller=new StudioController(api);await controller.load();
+  await controller.focusProject(project.id,{frame:30});
+  await controller.focusProject(project.id,{nodeId:'review-note'});
+  assert.equal(controller.getSnapshot().focusFrame,null);
+  assert.equal(controller.getSnapshot().focusNodeId,'review-note');
+  await controller.refreshVisibleProject();
+  assert.equal(controller.getSnapshot().selected,'review-note');
+  canvas.nodes=canvas.nodes.filter(node=>node.id!=='review-note');
+  await controller.refreshVisibleProject();
+  assert.equal(controller.getSnapshot().selected,null);
+  await controller.dispose();
+});
+
+test('a stale canvas media handler cannot submit work against a different visible project',async()=>{
+  const first=snapshot(),second=snapshot(),mutations:string[]=[];
+  const api={async call(endpoint:string){
+    if(endpoint==='catalog')return structuredClone(first);
+    if(endpoint==='open')return structuredClone(second);
+    if(['history','list','styles.list'].includes(endpoint))throw new Error(endpoint);
+    mutations.push(endpoint);return {};
+  }} as StudioApi;
+  const controller=new StudioController(api);await controller.load();
+  await controller.action('open');
+  await assert.rejects(()=>controller.mediaCommand('media.generate',{projectId:first.project!.id}),/工程已切换/);
+  await assert.rejects(()=>controller.mediaCommand('media.cancel',{projectId:first.project!.id}),/工程已切换/);
+  assert.deepEqual(mutations,[]);
+  await controller.dispose();
 });
 
 test('all visible-project mutation callers carry the confirmed revision',async()=>{

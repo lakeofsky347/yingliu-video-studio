@@ -182,6 +182,23 @@ try{
   await firstShot(globalStudio).click();
   assert.equal(await globalStudio.getByLabel('屏幕主文字',{exact:true}).inputValue(),editedText);
   pass('Original global left entry still opens the editor and reads the saved project');
+
+  const current=await studio('current',{projectId:project.id});
+  const shotId=current.project.shotOrder[0];
+  const sfx=await studio('audio.sfx',{
+    projectId:project.id,expectedRevision:current.project.revision,assetOnly:true,name:'画布验收音效',
+    spec:{kind:'click',durationSeconds:0.2},
+  });
+  const asset=sfx.project.assets.find(item=>item.name==='画布验收音效.wav');
+  assert.ok(asset?.kind==='audio');
+  assert.deepEqual(sfx.project.audioClips,current.project.audioClips,'Synthesizing a canvas asset must leave the tracks alone');
+  const edge={id:'acceptance-sfx-wire',fromNode:asset.id,fromPort:'audio-out',toNode:shotId,toPort:'audio-in',kind:'audio',role:'asset'};
+  const linked=await studio('canvas.mutate',{projectId:project.id,expectedRevision:sfx.project.revision,upsertEdges:[edge]});
+  assert.ok(linked.project.audioClips.some(clip=>clip.assetId===asset.id&&clip.shotId===shotId));
+  const unlinked=await studio('canvas.mutate',{projectId:project.id,expectedRevision:linked.project.revision,removeEdgeIds:[edge.id]});
+  assert.ok(unlinked.project.assets.some(item=>item.id===asset.id));
+  assert.ok(!unlinked.project.audioClips.some(clip=>clip.assetId===asset.id));
+  pass('Real host synthesizes a canvas sound asset, binds it to a shot and unbinds without deleting the sound');
   assert.deepEqual(report.pageErrors,[]);
   report.status='PASS';
 }catch(error){

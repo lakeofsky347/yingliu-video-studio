@@ -21,7 +21,7 @@ import {
   promoteDraftShotToSequence,
   reconcileCanvasWithProject,
 } from '../../core/canvas.ts';
-import { deleteShot, duplicateShot, unbindAsset } from '../../core/index.ts';
+import { deleteShot, duplicateShot } from '../../core/index.ts';
 import type {
   CanvasAgentPresence,
   CanvasDocumentV1,
@@ -52,11 +52,13 @@ import {
   zoomAtPoint,
 } from './camera.ts';
 import { Minimap } from './Minimap.tsx';
+import { bezierPath, CanvasSpatialIndex, nodeBounds, portAnchorWorld, SpatialIndex, viewportBounds } from './spatial-index.ts';
 import { defaultCanvasRegistry, type CanvasPluginRegistry } from './registry.ts';
-import { alignNodes, autoArrangeCanvas, computeAlignmentSnap, type AlignmentGuide } from './snap.ts';
+import { CanvasPluginCard, matchesCanvasShortcut } from './plugin-runtime.tsx';
+import { alignNodes, autoArrangeCanvas, prepareAlignmentSnap, type AlignmentGuide } from './snap.ts';
 import { createBitBurst, defaultBitPalette, drawBitParticles, stepBitParticles, type BitParticle } from './bit-particles.ts';
 
-export type CanvasToolId = 'select' | 'hand' | 'frame' | 'note' | 'comment';
+export type CanvasToolId = string;
 
 export interface InfiniteCanvasHandle {
   fit: (animate?: boolean) => void;
@@ -70,6 +72,7 @@ export interface InfiniteCanvasHandle {
   getViewport: () => CanvasViewport;
   getCanvasDoc: () => CanvasDocumentV1;
   selectedIds: () => string[];
+  runCommand: (id: string) => boolean;
 }
 
 export interface InfiniteCanvasProps {
@@ -143,32 +146,6 @@ function makeId(prefix: string): string {
   return `${prefix}-${unique}`;
 }
 
-function portAnchorWorld(node: CanvasNodeRecord, ports: readonly CanvasPortSpec[], portId: string, direction: 'input' | 'output'): { x: number; y: number } {
-  const sameDir = ports.filter(p => p.direction === direction);
-  const idx = sameDir.findIndex(p => p.id === portId);
-  const pos = idx >= 0 ? idx : 0;
-  const total = Math.max(1, sameDir.length);
-  const top = 46;
-  const bottom = Math.max(top + 20, node.height - 22);
-  const y = total === 1 ? Math.min(node.y + 56, node.y + node.height * 0.4) : node.y + top + ((bottom - top) * pos) / (total - 1);
-  return { x: direction === 'output' ? node.x + node.width : node.x, y };
-}
-
-function bezierPath(ax: number, ay: number, bx: number, by: number): { d: string; midX: number; midY: number; angle: number } {
-  const dx = bx - ax;
-  const tension = Math.max(46, Math.min(170, Math.abs(dx) * 0.46 + (dx < 0 ? Math.min(110, Math.abs(by - ay) * 0.4) : 0)));
-  const c1x = ax + tension;
-  const c1y = ay;
-  const c2x = bx - tension;
-  const c2y = by;
-  const midX = 0.125 * ax + 0.375 * c1x + 0.375 * c2x + 0.125 * bx;
-  const midY = 0.125 * ay + 0.375 * c1y + 0.375 * c2y + 0.125 * by;
-  const tx = 0.75 * (c2x - c1x) + 0.25 * (bx - ax);
-  const ty = 0.75 * (c2y - c1y) + 0.25 * (by - ay);
-  const angle = (Math.atan2(ty, tx) * 180) / Math.PI;
-  return { d: `M ${ax} ${ay} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${bx} ${by}`, midX, midY, angle };
-}
-
 const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasProps>(function InfiniteCanvas(props, ref) {
@@ -204,15 +181,19 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
   } = props;
 
   // Subscribe to registry changes so external plugin registrations refresh menus/cards live.
-  useSyncExternalStore(registry.subscribe, registry.getVersion, registry.getVersion);
+  const registryVersion = useSyncExternalStore(registry.subscribe, registry.getVersion, registry.getVersion);
 
   const shellRef = useRef<HTMLDivElement>(null);
   const bgCanvasRef = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState({ width: 800, height: 500 });
   const [camera, setCamera] = useState<CanvasViewport>(() => loadSavedViewport(project.id) ?? { x: 40, y: 40, zoom: 0.9 });
   const cameraRef = useRef(camera);
+  const runtimeCtxRef = useRef<CanvasRuntimeContext | null>(null);
   cameraRef.current = camera;
   const animRef = useRef(0);
+  const cancelGestureRef = useRef<(() => void) | null>(null);
+  const touchesRef = useRef(new Map<number, { x: number; y: number }>());
+  const pinchRef = useRef<{ ids: [number, number]; camera: CanvasViewport; center: { x: number; y: number }; distance: number } | null>(null);
   const initFittedRef = useRef<string | null>(null);
   const pointerWorldRef = useRef<{ x: number; y: number; active: boolean; fade: number }>({ x: 0, y: 0, active: false, fade: 0 });
   const bitParticlesRef = useRef<BitParticle[]>([]);
@@ -264,6 +245,57 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
 
   const liveCanvasRef = useRef(liveCanvas);
   liveCanvasRef.current = liveCanvas;
+  const currentProjectRef = useRef({ project, locked, onChange });
+  currentProjectRef.current = { project, locked, onChange };
+  const lifetimeRef = useRef({ projectId: project.id, token: Symbol() });
+  if (lifetimeRef.current.projectId !== project.id) lifetimeRef.current = { projectId: project.id, token: Symbol() };
+  const projectToken = lifetimeRef.current.token;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const baseCanvasRef = useRef(baseCanvas);
+  baseCanvasRef.current = baseCanvas;
+
+  // A gesture belongs to its initiating pointer and project, even when another
+  // pointer enters the canvas or React replaces the surrounding component.
+  const beginGesture = (pointerId: number | undefined, move: (event: PointerEvent) => void, finish: (event: PointerEvent) => void, cancel: () => void) => {
+    cancelGestureRef.current?.();
+    const matches = (event: PointerEvent) => pointerId === undefined || event.pointerId === pointerId;
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('blur', abort);
+      cancelGestureRef.current = null;
+    };
+    const onMove = (event: PointerEvent) => { if (matches(event)) move(event); };
+    const onUp = (event: PointerEvent) => {
+      if (!matches(event)) return;
+      cleanup();
+      finish(event);
+    };
+    const abort = () => { cleanup(); cancel(); };
+    const onCancel = (event: PointerEvent) => { if (matches(event)) abort(); };
+    cancelGestureRef.current = abort;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('blur', abort);
+  };
+
+  useEffect(() => () => cancelGestureRef.current?.(), [project.id, locked]);
+  useEffect(() => {
+    setSelectedSet(selectedId ? new Set([selectedId]) : new Set());
+    setEditingFrameId(null);
+    setQuickAdd(null);
+    setContextMenu(null);
+    setHoveredEdgeId(null);
+    clipboardRef.current = [];
+    spacePressRef.current = null;
+    setSpaceDown(false);
+  }, [project.id]);
 
   // Sync external selection into selectedSet (unless user currently has multi-select containing selectedId)
   useEffect(() => {
@@ -277,6 +309,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
 
   // Sync playhead -> playingShotId
   useEffect(() => {
+    const shots = new Map(project.shots.map(shot => [shot.id, shot]));
     const sync = () => {
       if (!playhead.playing()) {
         setPlayingShotId(null);
@@ -286,7 +319,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       let cursor = 0;
       let hit: string | null = null;
       for (const id of project.shotOrder) {
-        const s = project.shots.find(item => item.id === id);
+        const s = shots.get(id);
         if (!s) continue;
         if (frame >= cursor && frame < cursor + s.durationFrames) {
           hit = id;
@@ -322,12 +355,20 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
 
   const applyCamera = useCallback(
     (next: CanvasViewport, persist = true) => {
+      if (!Number.isFinite(next.x) || !Number.isFinite(next.y) || !Number.isFinite(next.zoom) || next.zoom <= 0) return;
+      cameraRef.current = next;
       setCamera(next);
       onViewport?.(next.zoom);
       if (persist) saveViewport(project.id, next);
     },
     [onViewport, project.id],
   );
+  const viewportSize = () => {
+    const shell = shellRef.current;
+    return shell && shell.clientWidth > 0 && shell.clientHeight > 0
+      ? { width: shell.clientWidth, height: shell.clientHeight }
+      : sizeRef.current;
+  };
 
   const animateTo = useCallback(
     (target: CanvasViewport, animate = true) => {
@@ -355,17 +396,60 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     [applyCamera, stopAnim],
   );
 
-  useEffect(() => () => stopAnim(), [stopAnim]);
+  useEffect(() => () => stopAnim(), [project.id, stopAnim]);
+
+  useEffect(() => {
+    const move = (event: PointerEvent) => {
+      const touches = touchesRef.current;
+      if (!touches.has(event.pointerId)) return;
+      touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      const pinch = pinchRef.current;
+      const rect = shellRef.current?.getBoundingClientRect();
+      if (!pinch || !rect) return;
+      const [a, b] = pinch.ids.map(id => touches.get(id));
+      if (!a || !b) return;
+      const centerX = (a.x + b.x) / 2 - rect.left;
+      const centerY = (a.y + b.y) / 2 - rect.top;
+      const distance = Math.hypot(a.x - b.x, a.y - b.y);
+      const next = zoomAtPoint(pinch.camera, pinch.camera.zoom * distance / pinch.distance, pinch.center.x, pinch.center.y);
+      applyCamera({ ...next, x: next.x + centerX - pinch.center.x, y: next.y + centerY - pinch.center.y }, false);
+    };
+    const up = (event: PointerEvent) => {
+      touchesRef.current.delete(event.pointerId);
+      if (pinchRef.current?.ids.includes(event.pointerId)) {
+        pinchRef.current = null;
+        saveViewport(project.id, cameraRef.current);
+      }
+    };
+    const reset = () => {
+      touchesRef.current.clear();
+      if (pinchRef.current) saveViewport(project.id, cameraRef.current);
+      pinchRef.current = null;
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+    window.addEventListener('blur', reset);
+    return () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      window.removeEventListener('blur', reset);
+      reset();
+    };
+  }, [applyCamera, project.id]);
 
   // Fit on initial project load when no saved viewport exists
   useEffect(() => {
     if (initFittedRef.current === project.id) return;
-    if (size.width <= 120 || size.height <= 120) return;
+    const shell = shellRef.current;
+    if (!shell || shell.clientWidth <= 120 || shell.clientHeight <= 120) return;
+    stopAnim();
     initFittedRef.current = project.id;
     const saved = loadSavedViewport(project.id);
     if (saved) applyCamera(saved, false);
-    else animateTo(computeFitCamera(baseCanvas.nodes, baseCanvas.frames, size.width, size.height), false);
-  }, [project.id, size.width, size.height, baseCanvas.nodes, baseCanvas.frames, applyCamera, animateTo]);
+    else animateTo(computeFitCamera(baseCanvas.nodes, baseCanvas.frames, shell.clientWidth, shell.clientHeight), false);
+  }, [project.id, size.width, size.height, baseCanvas.nodes, baseCanvas.frames, applyCamera, animateTo, stopAnim]);
 
   // Draw crisp architectural dot matrix + atmospheric tint + cursor-reactive bit grid + event bit bursts.
   const drawBgCanvas = useCallback(() => {
@@ -426,24 +510,30 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
 
       const gap = 24;
       const majorGap = 96;
+      // Very large imported coordinates can exceed floating-point grid precision.
+      if (minX + gap === minX || minY + gap === minY) {
+        ctx.restore();
+        return;
+      }
       const pointer = pointerWorldRef.current;
       const bitRadius = 188;
       const bitRadiusSq = bitRadius * bitRadius;
-      const showBits = pointer.fade > 0.02 && !reducedMotion();
+      const showBits = pointer.fade > 0.02 && !reducedMotion() && baseCanvasRef.current.nodes.length <= 300;
 
       if (scale >= 0.42) {
         const r = Math.max(0.85, 1.0 / scale);
         ctx.fillStyle = dotMinor;
         const x0 = Math.floor(minX / gap) * gap;
         const y0 = Math.floor(minY / gap) * gap;
+        ctx.beginPath();
         for (let x = x0; x <= maxX; x += gap) {
           for (let y = y0; y <= maxY; y += gap) {
             if (x % majorGap === 0 && y % majorGap === 0) continue;
-            ctx.beginPath();
+            ctx.moveTo(x + r, y);
             ctx.arc(x, y, r, 0, Math.PI * 2);
-            ctx.fill();
           }
         }
+        ctx.fill();
       }
 
       const mx0 = Math.floor(minX / majorGap) * majorGap;
@@ -530,14 +620,15 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     (worldX: number, worldY: number, opts?: { count?: number; colors?: readonly string[]; speed?: number }) => {
       if (reducedMotion()) return;
       const burst = createBitBurst(worldX, worldY, {
-        count: opts?.count ?? 14,
+        count: baseCanvasRef.current.nodes.length > 300 ? Math.min(6, opts?.count ?? 14) : opts?.count ?? 14,
         speed: opts?.speed ?? 0.19,
         sizeMin: 3,
         sizeMax: 5,
         lifeMs: 520,
         colors: opts?.colors ?? defaultBitPalette(schemeRef.current),
       });
-      bitParticlesRef.current = [...bitParticlesRef.current.slice(-160), ...burst];
+      const particleBudget = baseCanvasRef.current.nodes.length > 300 ? 32 : 160;
+      bitParticlesRef.current = [...bitParticlesRef.current, ...burst].slice(-particleBudget);
       scheduleFxLoop();
     },
     [scheduleFxLoop],
@@ -555,95 +646,90 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
   // Project commit helpers
   const commitCanvas = useCallback(
     (nextCanvas: CanvasDocumentV1, options?: { syncSequence?: boolean; syncBindings?: boolean; offerUndo?: boolean }) => {
-      if (locked) return false;
-      return onChange(applyCanvasToProject(project, nextCanvas, options), options?.offerUndo);
+      const current = currentProjectRef.current;
+      if (!mountedRef.current || current.locked || lifetimeRef.current.token !== projectToken) return false;
+      let nextProject: VideoProject;
+      try {
+        nextProject = applyCanvasToProject(current.project, nextCanvas, options);
+      } catch (error) {
+        onNotify(error instanceof Error ? error.message : String(error), 'error');
+        return false;
+      }
+      const result = current.onChange(nextProject, options?.offerUndo);
+      if (result !== false) {
+        currentProjectRef.current = { ...current, project: nextProject };
+        baseCanvasRef.current = reconcileCanvasWithProject(nextProject);
+      }
+      return result;
     },
-    [locked, onChange, project],
+    [projectToken, onNotify],
   );
 
   const updateNode = useCallback(
     (nodeId: string, patch: Partial<CanvasNodeRecord>) => {
-      const next = structuredClone(liveCanvasRef.current);
+      if (lifetimeRef.current.token !== projectToken) return;
+      const next = structuredClone(baseCanvasRef.current);
+      if (!next.nodes.some(n => n.id === nodeId)) return;
       next.nodes = next.nodes.map(n => (n.id === nodeId ? { ...n, ...patch } : n));
       commitCanvas(next, { syncSequence: false, syncBindings: false });
     },
-    [commitCanvas],
+    [commitCanvas, projectToken],
   );
 
   const updateNodeData = useCallback(
     (nodeId: string, patch: Record<string, unknown>) => {
-      const next = structuredClone(liveCanvasRef.current);
+      if (lifetimeRef.current.token !== projectToken) return;
+      const next = structuredClone(baseCanvasRef.current);
+      if (!next.nodes.some(n => n.id === nodeId)) return;
       next.nodes = next.nodes.map(n => (n.id === nodeId ? { ...n, data: { ...n.data, ...patch } } : n));
-      commitCanvas(next, { syncSequence: false, syncBindings: false });
+      commitCanvas(next, { syncSequence: false, syncBindings: Object.hasOwn(patch, 'outputAssetId') });
     },
-    [commitCanvas],
+    [commitCanvas, projectToken],
   );
 
   const deleteNodes = useCallback(
     (ids: string[]) => {
-      if (locked || !ids.length) return;
-      let nextProject = project;
+      const current = currentProjectRef.current;
+      if (!mountedRef.current || current.locked || lifetimeRef.current.token !== projectToken || !ids.length) return;
       const removal = { shots: [] as string[], assets: [] as { name: string; links: number }[] };
-      let nextCanvas = structuredClone(liveCanvasRef.current);
-      let canvasOnlyChanged = false;
-
-      for (const id of ids) {
-        const shot = nextProject.shots.find(s => s.id === id);
-        if (shot) {
-          nextProject = deleteShot(nextProject, id);
-          removal.shots.push(shot.title);
-          continue;
-        }
-        const asset = nextProject.assets.find(a => a.id === id);
-        if (asset) {
-          let links = 0;
-          for (const target of nextProject.shots) {
-            if (target.assetIds.includes(id)) {
-              nextProject = unbindAsset(nextProject, target.id, id, 'asset');
-              links++;
-            }
-            if (target.referenceIds.includes(id)) {
-              nextProject = unbindAsset(nextProject, target.id, id, 'reference');
-              links++;
-            }
-          }
-          // Also remove any edges involving the detached asset node
-          nextCanvas.edges = nextCanvas.edges.filter(e => e.fromNode !== id && e.toNode !== id);
-          removal.assets.push({ name: asset.name, links });
-          canvasOnlyChanged = true;
-          continue;
-        }
-        if (id === CANVAS_SEQUENCE_NODE_ID) continue;
-        // Plugin-only node: remove cleanly from canvas without touching project.shots/assets
-        const before = nextCanvas.nodes.length;
-        nextCanvas.nodes = nextCanvas.nodes.filter(n => n.id !== id);
-        nextCanvas.edges = nextCanvas.edges.filter(e => e.fromNode !== id && e.toNode !== id);
-        if (nextCanvas.nodes.length !== before) canvasOnlyChanged = true;
-      }
-
-      if (nextProject !== project) {
-        const finalCanvas = reconcileCanvasWithProject({ ...nextProject, extensions: { ...nextProject.extensions, canvas: nextCanvas } });
-        finalCanvas.nodes = finalCanvas.nodes.filter(n => !ids.includes(n.id) || nextProject.assets.some(a => a.id === n.id));
-        const finalProject = applyCanvasToProject(nextProject, finalCanvas, { syncSequence: false, syncBindings: false });
-        if (onChange(finalProject, true) === false) return;
-      } else if (canvasOnlyChanged) {
-        commitCanvas(nextCanvas, { syncSequence: false, syncBindings: false, offerUndo: true });
-      }
+      const nextCanvas = structuredClone(baseCanvasRef.current);
+      const selected = new Set(ids);
+      const removable = new Set(nextCanvas.nodes.filter(node => selected.has(node.id) && !node.locked && node.id !== CANVAS_SEQUENCE_NODE_ID).map(node => node.id));
+      if (!removable.size) return;
+      const shots = current.project.shots.filter(shot => removable.has(shot.id));
+      const assets = current.project.assets.filter(asset => removable.has(asset.id));
+      const kept = new Set(assets.map(asset => asset.id));
+      nextCanvas.nodes = nextCanvas.nodes.filter(node => !removable.has(node.id) || kept.has(node.id));
+      for (const asset of assets) removal.assets.push({ name: asset.name, links: nextCanvas.edges.filter(edge => edge.fromNode === asset.id || edge.toNode === asset.id).length });
+      nextCanvas.edges = nextCanvas.edges.filter(edge => !removable.has(edge.fromNode) && !removable.has(edge.toNode));
+      if (shots.length) {
+        let next = applyCanvasToProject(current.project, nextCanvas, { syncSequence: false, syncBindings: true });
+        for (const shot of shots) { next = deleteShot(next, shot.id); removal.shots.push(shot.title); }
+        next.extensions.canvas = reconcileCanvasWithProject(next);
+        if (current.onChange(next, true) === false) return;
+        currentProjectRef.current = { ...current, project: next };
+        baseCanvasRef.current = reconcileCanvasWithProject(next);
+      } else if (commitCanvas(nextCanvas, { syncSequence: false, syncBindings: true, offerUndo: true }) === false) return;
       setSelectedSet(new Set());
       onSelect(null);
       if (removal.shots.length || removal.assets.length) onRemoved?.(removal);
     },
-    [commitCanvas, locked, onChange, onRemoved, onSelect, project],
+    [commitCanvas, onRemoved, onSelect, projectToken],
   );
 
   const duplicateNodeById = useCallback(
     (nodeId: string) => {
-      if (locked) return;
-      if (project.shots.some(s => s.id === nodeId)) {
-        onChange(duplicateShot(project, nodeId, getLocale()));
+      const current = currentProjectRef.current;
+      if (!mountedRef.current || current.locked || lifetimeRef.current.token !== projectToken) return;
+      if (current.project.shots.some(s => s.id === nodeId)) {
+        const nextProject = duplicateShot(current.project, nodeId, getLocale());
+        if (current.onChange(nextProject) !== false) {
+          currentProjectRef.current = { ...current, project: nextProject };
+          baseCanvasRef.current = reconcileCanvasWithProject(nextProject);
+        }
         return;
       }
-      const source = liveCanvasRef.current.nodes.find(n => n.id === nodeId);
+      const source = baseCanvasRef.current.nodes.find(n => n.id === nodeId);
       if (!source || source.id === CANVAS_SEQUENCE_NODE_ID || source.type.startsWith('asset/')) return;
       const copy: CanvasNodeRecord = {
         ...structuredClone(source),
@@ -651,18 +737,23 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         x: source.x + 36,
         y: source.y + 36,
       };
-      const next = structuredClone(liveCanvasRef.current);
+      const next = structuredClone(baseCanvasRef.current);
       next.nodes.push(copy);
-      commitCanvas(next, { syncSequence: false, syncBindings: false });
+      if (commitCanvas(next, { syncSequence: false, syncBindings: false }) === false) return;
       setSelectedSet(new Set([copy.id]));
       onSelect(copy.id);
     },
-    [commitCanvas, locked, onChange, onSelect, project],
+    [commitCanvas, onSelect, projectToken],
   );
+
+  const currentPorts = useCallback((nodeId: string, canvas = baseCanvasRef.current) => {
+    const node = canvas.nodes.find(entry => entry.id === nodeId);
+    return node ? registry.getNode(node.type)?.ports(node, canvas, currentProjectRef.current.project) ?? [] : [];
+  }, [registry]);
 
   const createNodeAt = useCallback(
     (type: string, worldX: number, worldY: number, data?: Record<string, unknown>, connectFrom?: { nodeId: string; port: CanvasPortSpec }): string | null => {
-      if (locked) return null;
+      if (!mountedRef.current || currentProjectRef.current.locked || lifetimeRef.current.token !== projectToken) return null;
       const plugin = registry.getNode(type);
       if (!plugin) return null;
       const id = makeId(type.replace(/[^a-z0-9]/gi, '-'));
@@ -675,54 +766,54 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         height: plugin.defaultSize.height,
         data: { ...(plugin.defaultData ? plugin.defaultData() : {}), ...(data ?? {}) },
       };
-      const next = structuredClone(liveCanvasRef.current);
+      const next = structuredClone(baseCanvasRef.current);
       next.nodes.push(node);
 
       if (connectFrom) {
-        const targetPorts = plugin.ports(node, next, project);
-        const wantedDir = connectFrom.port.direction === 'output' ? 'input' : 'output';
+        const source = currentPorts(connectFrom.nodeId).find(port => port.id === connectFrom.port.id && port.direction === connectFrom.port.direction);
+        if (!source) return null;
+        const targetPorts = plugin.ports(node, next, currentProjectRef.current.project);
         const match = targetPorts.find(p =>
-          p.direction === wantedDir &&
-          (connectFrom.port.direction === 'output'
-            ? isPortCompatible(connectFrom.port.kind, p.kind)
-            : isPortCompatible(p.kind, connectFrom.port.kind)),
+          p.direction !== source.direction &&
+          (source.direction === 'output' ? isPortCompatible(source.kind, p.kind) : isPortCompatible(p.kind, source.kind)),
         );
-        if (match) {
-          const fromNode = connectFrom.port.direction === 'output' ? connectFrom.nodeId : id;
-          const fromPort = connectFrom.port.direction === 'output' ? connectFrom.port.id : match.id;
-          const toNode = connectFrom.port.direction === 'output' ? id : connectFrom.nodeId;
-          const toPort = connectFrom.port.direction === 'output' ? match.id : connectFrom.port.id;
-          const role = match.role ?? connectFrom.port.role ?? 'data';
-          next.edges.push({
-            id: `e:${fromNode}:${fromPort}->${toNode}:${toPort}`,
-            fromNode,
-            fromPort,
-            toNode,
-            toPort,
-            kind: connectFrom.port.kind,
-            role,
-          });
-        }
+        if (!match) return null;
+        const fromNode = source.direction === 'output' ? connectFrom.nodeId : id;
+        const toNode = source.direction === 'output' ? id : connectFrom.nodeId;
+        const input = source.direction === 'input' ? source : match;
+        const output = source.direction === 'output' ? source : match;
+        const role = input.role ?? output.role ?? 'data';
+        if (!input.multiple) next.edges = next.edges.filter(edge => edge.toNode !== toNode || edge.toPort !== input.id);
+        if (role === 'sequence') next.edges = next.edges.filter(edge => edge.role !== 'sequence' || edge.fromNode !== fromNode || edge.fromPort !== output.id);
+        next.edges.push({
+          id: `e:${fromNode}:${output.id}->${toNode}:${input.id}`,
+          fromNode,
+          fromPort: output.id,
+          toNode,
+          toPort: input.id,
+          kind: output.kind,
+          role,
+        });
       }
 
-      commitCanvas(next, { syncSequence: false, syncBindings: true });
+      if (commitCanvas(next, { syncSequence: next.edges.some(edge => (edge.fromNode === id || edge.toNode === id) && edge.role === 'sequence'), syncBindings: true }) === false) return null;
       setSelectedSet(new Set([id]));
       onSelect(id);
       spawnCanvasBits(node.x + node.width / 2, node.y + node.height / 2, { count: 18, speed: 0.23 });
       return id;
     },
-    [commitCanvas, locked, onSelect, project, registry, spawnCanvasBits],
+    [commitCanvas, currentPorts, onSelect, projectToken, registry, spawnCanvasBits],
   );
 
   const spawnNodes = useCallback(
     (nodes: CanvasNodeRecord[], edges: CanvasEdgeRecord[] = []) => {
-      if (locked || (!nodes.length && !edges.length)) return;
-      const next = structuredClone(liveCanvasRef.current);
+      if (currentProjectRef.current.locked || lifetimeRef.current.token !== projectToken || (!nodes.length && !edges.length)) return;
+      const next = structuredClone(baseCanvasRef.current);
       next.nodes.push(...nodes);
       next.edges.push(...edges);
       commitCanvas(next, { syncSequence: false, syncBindings: false });
     },
-    [commitCanvas, locked],
+    [commitCanvas, projectToken],
   );
 
   const groupSelection = useCallback(
@@ -794,19 +885,25 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     commitCanvas(arranged, { syncSequence: false, syncBindings: false });
     const c = screenToWorld(size.width / 2, size.height / 2, cameraRef.current);
     spawnCanvasBits(c.x, c.y, { count: 18, speed: 0.28 });
-    requestAnimationFrame(() => animateTo(computeFitCamera(arranged.nodes, arranged.frames, size.width, size.height)));
+    animateTo(computeFitCamera(arranged.nodes, arranged.frames, size.width, size.height));
   }, [animateTo, commitCanvas, locked, project.shotOrder, size.height, size.width, spawnCanvasBits]);
 
   // Expose imperative handle
   useImperativeHandle(
     ref,
     () => ({
-      fit: (animate = true) => animateTo(computeFitCamera(liveCanvasRef.current.nodes, liveCanvasRef.current.frames, size.width, size.height), animate),
+      fit: (animate = true) => {
+        initFittedRef.current = project.id;
+        const { width, height } = viewportSize();
+        animateTo(computeFitCamera(liveCanvasRef.current.nodes, liveCanvasRef.current.frames, width, height), animate);
+      },
       focus: (nodeId?: string, scale?: number, animate = true) => {
         const targetId = nodeId ?? [...selectedSet][0] ?? project.shotOrder[0];
-        const node = liveCanvasRef.current.nodes.find(n => n.id === targetId);
+        const node = liveCanvasRef.current.nodes.find(n => n.id === targetId) ?? liveCanvasRef.current.frames.find(f => f.id === targetId);
         if (!node) return;
-        animateTo(computeFocusCamera(node, size.width, size.height, cameraRef.current.zoom, scale), animate);
+        initFittedRef.current = project.id;
+        const { width, height } = viewportSize();
+        animateTo(computeFocusCamera(node, width, height, cameraRef.current.zoom, scale), animate);
       },
       zoom: (nextZoom: number) => {
         stopAnim();
@@ -823,14 +920,18 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         setQuickAdd({ screenX: sx, screenY: sy, worldX: w.x, worldY: w.y });
       },
       addNodeAtCenter: (type, data) => {
-        const w = screenToWorld(size.width / 2, size.height / 2, cameraRef.current);
+        const { width, height } = viewportSize();
+        const w = screenToWorld(width / 2, height / 2, cameraRef.current);
         return createNodeAt(type, w.x, w.y, data);
       },
       getViewport: () => cameraRef.current,
       getCanvasDoc: () => liveCanvasRef.current,
       selectedIds: () => [...selectedSet],
+      runCommand: id => {
+        return !!runtimeCtxRef.current && registry.runCommand(id, runtimeCtxRef.current);
+      },
     }),
-    [animateTo, applyCamera, arrange, createNodeAt, groupSelection, packSubgraph, project.shotOrder, selectedSet, size.height, size.width, stopAnim],
+    [animateTo, applyCamera, arrange, createNodeAt, groupSelection, packSubgraph, project.shotOrder, registry, selectedSet, size.height, size.width, stopAnim],
   );
 
   // Wheel pan & cursor-anchored pinch zoom
@@ -838,8 +939,9 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     const shell = shellRef.current;
     if (!shell) return;
     const onWheel = (e: WheelEvent) => {
-      if ((e.target as Element)?.closest('.vs-ic-popover, .vs-ic-ctx, textarea, [data-ic-scroll]')) return;
+      if ((e.target as Element)?.closest('.vs-ic-popover, .vs-ic-ctx, .vs-ic-dock, textarea, [data-ic-scroll]')) return;
       e.preventDefault();
+      if (cancelGestureRef.current || pinchRef.current) return;
       stopAnim();
       const rect = shell.getBoundingClientRect();
       const sx = e.clientX - rect.left;
@@ -865,7 +967,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     if (!shell) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as Element | null;
-      if (target?.closest('input, textarea, select, [contenteditable=true]')) return;
+      if (target?.closest('input, textarea, select, [contenteditable=true], button')) return;
       if (e.key === ' ') {
         if (!e.repeat) {
           spacePressRef.current = { downAt: performance.now(), panned: false };
@@ -876,6 +978,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         return;
       }
       if (e.key === 'Escape') {
+        cancelGestureRef.current?.();
         setQuickAdd(null);
         setContextMenu(null);
         setWireDrag(null);
@@ -911,6 +1014,21 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         else if (lower === 'f') onToolChange?.('frame');
         else if (lower === 'n') onToolChange?.('note');
         else if (lower === 'c') onToolChange?.('comment');
+        if (['v', 'h', 'f', 'n', 'c'].includes(lower)) return;
+      }
+      if (e.repeat || !runtimeCtxRef.current) return;
+      const tool = !locked && registry.listTools().find(entry => entry.onPointerDown && matchesCanvasShortcut(entry.shortcut, e));
+      if (tool && onToolChange) {
+        e.preventDefault();
+        e.stopPropagation();
+        onToolChange(tool.id);
+        return;
+      }
+      const command = registry.listCommands().find(entry => (!locked || entry.group === 'navigate') && matchesCanvasShortcut(entry.shortcut, e));
+      if (command) {
+        e.preventDefault();
+        e.stopPropagation();
+        registry.runCommand(command.id, runtimeCtxRef.current);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -933,129 +1051,163 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         onImportFiles(files);
       }
     };
+    const onBlur = () => {
+      spacePressRef.current = null;
+      setSpaceDown(false);
+    };
     shell.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
     shell.addEventListener('paste', onPaste);
     return () => {
       shell.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
       shell.removeEventListener('paste', onPaste);
     };
-  }, [deleteNodes, duplicateNodeById, locked, onImportFiles, onToolChange, playhead, selectedSet]);
+  }, [deleteNodes, duplicateNodeById, locked, onImportFiles, onToolChange, playhead, registry, selectedSet]);
 
-  // Port lookup helper
+  // Port topology changes with the committed graph; pointer movement changes only geometry.
   const nodePortsMap = useMemo(() => {
     const map = new Map<string, CanvasPortSpec[]>();
-    for (const node of liveCanvas.nodes) {
+    for (const node of baseCanvas.nodes) {
       const plugin = registry.getNode(node.type);
-      map.set(node.id, plugin ? plugin.ports(node, liveCanvas, project) : []);
+      map.set(node.id, plugin ? plugin.ports(node, baseCanvas, project) : []);
     }
     return map;
-  }, [liveCanvas, project, registry]);
-
-  // Visible node culling (virtual viewport)
-  const visibleNodes = useMemo(() => {
-    const margin = 260;
-    const minX = -camera.x / camera.zoom - margin;
-    const minY = -camera.y / camera.zoom - margin;
-    const maxX = minX + size.width / camera.zoom + margin * 2;
-    const maxY = minY + size.height / camera.zoom + margin * 2;
-    return liveCanvas.nodes.filter(
-      n => n.x + n.width >= minX && n.x <= maxX && n.y + n.height >= minY && n.y <= maxY,
-    );
-  }, [camera, liveCanvas.nodes, size.height, size.width]);
-
+  }, [baseCanvas, project, registry, registryVersion]);
+  const graphIndex = useMemo(() => new CanvasSpatialIndex(baseCanvas, nodePortsMap), [baseCanvas, nodePortsMap]);
+  const nodePortsRef = useRef(nodePortsMap);
+  nodePortsRef.current = nodePortsMap;
+  const spatial = useMemo(() => graphIndex.withDraft(draftNodes), [graphIndex, draftNodes]);
+  const spatialRef = useRef(spatial);
+  spatialRef.current = spatial;
+  const visibleBounds = useMemo(() => viewportBounds(camera, size.width, size.height, 260), [camera, size]);
+  const visibleNodes = useMemo(() => spatial.queryNodes(visibleBounds), [spatial, visibleBounds]);
+  const visibleEdges = useMemo(() => spatial.queryEdges(visibleBounds), [spatial, visibleBounds]);
+  const frameIndex = useMemo(() => new SpatialIndex(liveCanvas.frames, nodeBounds), [liveCanvas.frames]);
+  const editingFrame = editingFrameId ? liveCanvas.frames.find(frame => frame.id === editingFrameId) : undefined;
+  const visibleFrames = useMemo(() => {
+    const frames = frameIndex.query(visibleBounds);
+    if (editingFrame && !frames.includes(editingFrame)) frames.push(editingFrame);
+    return frames;
+  }, [editingFrame, frameIndex, visibleBounds]);
   const lod = cameraLod(camera.zoom);
+  const denseOverview = lod !== 'full' && visibleNodes.length > 100;
+  const animateWires = lod !== 'micro' && visibleEdges.length <= 150 && !reducedMotion();
   const nodeById = useMemo(() => new Map(liveCanvas.nodes.map(n => [n.id, n])), [liveCanvas.nodes]);
+  const edgesByNode = graphIndex;
+  const shotsById = useMemo(() => new Map(project.shots.map(shot => [shot.id, shot])), [project.shots]);
+  const assetsById = useMemo(() => new Map(project.assets.map(asset => [asset.id, asset])), [project.assets]);
+  const agentsByNode = useMemo(() => {
+    const map = new Map<string, CanvasAgentPresence>();
+    for (const agent of activeAgents) for (const id of agent.nodeIds) if (!map.has(id)) map.set(id, agent);
+    return map;
+  }, [activeAgents]);
 
   // Build runtime context passed to node plugins
   const runtimeCtx = useMemo<CanvasRuntimeContext>(
-    () => ({
-      project,
-      canvas: liveCanvas,
-      assetUrl,
-      shotThumbs,
-      playingShotId,
-      locked,
-      activeAgents,
-      fps: project.target.fps.num / Math.max(1, project.target.fps.den),
-      selectedIds: [...selectedSet],
-      updateNode,
-      updateNodeData,
-      deleteNodes,
-      duplicateNode: duplicateNodeById,
-      selectNode: (id, additive) => {
-        if (!id) {
-          setSelectedSet(new Set());
-          onSelect(null);
-          return;
-        }
-        setSelectedSet(prev => {
-          const next = additive ? new Set(prev) : new Set<string>();
-          next.add(id);
-          return next;
-        });
-        onSelect(id);
-      },
-      openShotSource: onOpenShotSource,
-      openWordEdit: onOpenWordEdit,
-      openPanel: onOpenPanel,
-      promoteDraftShot: nodeId => {
-        if (locked) return;
-        try {
-          onChange(promoteDraftShotToSequence(project, nodeId, getLocale()));
-          onNotify(t('已加入成片序列'), 'success');
-        } catch (err) {
-          onNotify(err instanceof Error ? err.message : String(err), 'error');
-        }
-      },
-      demoteShotToDraft: shotId => {
-        if (locked) return;
-        try {
-          onChange(demoteShotToDraftNode(project, shotId), true);
-          onNotify(t('已移至备选草稿区'), 'info');
-        } catch (err) {
-          onNotify(err instanceof Error ? err.message : String(err), 'error');
-        }
-      },
-      swapDraftIntoShot: (draftNodeId, targetShotId) => {
-        if (locked) return;
-        const draft = liveCanvas.nodes.find(n => n.id === draftNodeId);
-        const shot = project.shots.find(s => s.id === targetShotId);
-        if (!draft || !shot) return;
-        const nextProject = structuredClone(project);
-        const target = nextProject.shots.find(s => s.id === targetShotId)!;
-        const prevTitle = target.title;
-        if (typeof draft.data.title === 'string') target.title = draft.data.title;
-        if (typeof draft.data.intent === 'string') target.intent = draft.data.intent;
-        if (typeof draft.data.text === 'string') target.params.text = draft.data.text;
-        if (typeof draft.data.subtitle === 'string') target.params.subtitle = draft.data.subtitle;
-        const nextCanvas = reconcileCanvasWithProject(nextProject);
-        nextCanvas.nodes = nextCanvas.nodes.map(n =>
-          n.id === draftNodeId ? { ...n, data: { ...n.data, title: prevTitle, text: shot.params.text, subtitle: shot.params.subtitle, intent: shot.intent } } : n,
-        );
-        onChange(applyCanvasToProject(nextProject, nextCanvas, { syncSequence: false, syncBindings: false }), true);
-        onNotify(t('已与主线镜头交换'), 'success');
-      },
-      spawnConnectedNode: (type, sourceNodeId, sourcePortId, position, data) => {
-        const sourceNode = liveCanvas.nodes.find(n => n.id === sourceNodeId);
-        const port = sourceNode ? (nodePortsMap.get(sourceNodeId) ?? []).find(p => p.id === sourcePortId) : undefined;
-        return createNodeAt(type, position.x, position.y, data, port ? { nodeId: sourceNodeId, port } : undefined);
-      },
-      spawnNodes,
-      requestExport: onRequestExport,
-      notify: onNotify,
-      confirmAction: onConfirmAction,
-      apiCall: onApiCall,
-      refreshProject: onRefreshProject,
-      mediaCommand: onMediaCommand,
-      onOpenSession,
-    }),
+    () => {
+      const isCurrent = () => mountedRef.current && lifetimeRef.current.token === projectToken;
+      const canEdit = () => isCurrent() && !currentProjectRef.current.locked;
+      const commitProject = (next: VideoProject, offerUndo = false) => {
+        if (!canEdit()) return false;
+        const current = currentProjectRef.current;
+        if (current.onChange(next, offerUndo) === false) return false;
+        currentProjectRef.current = { ...current, project: next };
+        baseCanvasRef.current = reconcileCanvasWithProject(next);
+        return true;
+      };
+      const assertCurrent = () => {
+        if (!isCurrent()) throw new Error(t('工程已切换，请重新发起操作'));
+      };
+      return {
+        project,
+        canvas: liveCanvas,
+        assetUrl,
+        shotThumbs,
+        playingShotId,
+        locked,
+        activeAgents,
+        fps: project.target.fps.num / Math.max(1, project.target.fps.den),
+        selectedIds: [...selectedSet],
+        updateNode,
+        updateNodeData,
+        deleteNodes,
+        duplicateNode: duplicateNodeById,
+        selectNode: (id, additive) => {
+          if (!isCurrent()) return;
+          if (!id) {
+            setSelectedSet(new Set());
+            onSelect(null);
+            return;
+          }
+          setSelectedSet(prev => {
+            const next = additive ? new Set(prev) : new Set<string>();
+            next.add(id);
+            return next;
+          });
+          onSelect(id);
+        },
+        openShotSource: id => { if (isCurrent()) onOpenShotSource(id); },
+        openWordEdit: id => { if (isCurrent()) onOpenWordEdit(id); },
+        openPanel: tab => { if (isCurrent()) onOpenPanel(tab); },
+        promoteDraftShot: nodeId => {
+          if (!canEdit()) return;
+          try {
+            if (commitProject(promoteDraftShotToSequence(currentProjectRef.current.project, nodeId, getLocale()))) onNotify(t('已加入成片序列'), 'success');
+          } catch (err) {
+            onNotify(err instanceof Error ? err.message : String(err), 'error');
+          }
+        },
+        demoteShotToDraft: shotId => {
+          if (!canEdit()) return;
+          try {
+            if (commitProject(demoteShotToDraftNode(currentProjectRef.current.project, shotId), true)) onNotify(t('已移至备选草稿区'), 'info');
+          } catch (err) {
+            onNotify(err instanceof Error ? err.message : String(err), 'error');
+          }
+        },
+        swapDraftIntoShot: (draftNodeId, targetShotId) => {
+          if (!canEdit()) return;
+          const currentProject = currentProjectRef.current.project;
+          const draft = baseCanvasRef.current.nodes.find(n => n.id === draftNodeId);
+          const shot = currentProject.shots.find(s => s.id === targetShotId);
+          if (!draft || !shot) return;
+          const nextProject = structuredClone(currentProject);
+          const target = nextProject.shots.find(s => s.id === targetShotId)!;
+          const prevTitle = target.title;
+          if (typeof draft.data.title === 'string') target.title = draft.data.title;
+          if (typeof draft.data.intent === 'string') target.intent = draft.data.intent;
+          if (typeof draft.data.text === 'string') target.params.text = draft.data.text;
+          if (typeof draft.data.subtitle === 'string') target.params.subtitle = draft.data.subtitle;
+          const nextCanvas = reconcileCanvasWithProject(nextProject);
+          nextCanvas.nodes = nextCanvas.nodes.map(n =>
+            n.id === draftNodeId ? { ...n, data: { ...n.data, title: prevTitle, text: shot.params.text, subtitle: shot.params.subtitle, intent: shot.intent } } : n,
+          );
+          if (commitProject(applyCanvasToProject(nextProject, nextCanvas, { syncSequence: false, syncBindings: false }), true)) onNotify(t('已与主线镜头交换'), 'success');
+        },
+        spawnConnectedNode: (type, sourceNodeId, sourcePortId, position, data) => {
+          if (!canEdit()) return null;
+          const port = currentPorts(sourceNodeId).find(p => p.id === sourcePortId);
+          return port ? createNodeAt(type, position.x, position.y, data, { nodeId: sourceNodeId, port }) : null;
+        },
+        spawnNodes,
+        requestExport: () => { if (isCurrent()) onRequestExport(); },
+        notify: (message, tone) => { if (isCurrent()) onNotify(message, tone); },
+        confirmAction: async options => isCurrent() && await onConfirmAction(options) && isCurrent(),
+        apiCall: async (endpoint, payload) => { assertCurrent(); return onApiCall(endpoint, payload); },
+        refreshProject: async () => isCurrent() && await onRefreshProject() && isCurrent(),
+        mediaCommand: async (endpoint, payload, refresh) => { assertCurrent(); return onMediaCommand(endpoint, payload, refresh); },
+        onOpenSession,
+      };
+    },
     [
       activeAgents,
       assetUrl,
       onConfirmAction,
       createNodeAt,
+      currentPorts,
       deleteNodes,
       duplicateNodeById,
       liveCanvas,
@@ -1074,6 +1226,8 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       onSelect,
       playingShotId,
       project,
+      projectToken,
+      registry,
       selectedSet,
       shotThumbs,
       spawnNodes,
@@ -1083,9 +1237,53 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
   );
 
   // Pointer interaction on background (pan / marquee / create tool)
+  runtimeCtxRef.current = runtimeCtx;
+  const registeredTool = registry.getTool(activeTool);
+  useEffect(() => {
+    if (['select', 'hand', 'frame', 'note', 'comment'].includes(activeTool)) return;
+    if (!registeredTool?.onPointerDown || locked) {
+      onToolChange?.('select');
+      return;
+    }
+    if (runtimeCtxRef.current) return registry.activateTool(activeTool, runtimeCtxRef.current);
+  }, [activeTool, locked, onToolChange, projectToken, registeredTool, registry]);
+  const handleTouchPointerDown = (e: ReactPointerEvent) => {
+    if (e.pointerType !== 'touch' || (e.target as Element).closest('button, input, textarea, select, [contenteditable], .vs-ic-popover, .vs-ic-ctx, .vs-graph-minimap, [data-ic-no-drag]')) return;
+    const touches = touchesRef.current;
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (touches.size < 2) return;
+    e.stopPropagation();
+    if (pinchRef.current) return;
+    const rect = shellRef.current?.getBoundingClientRect();
+    const [first, second] = [...touches.entries()];
+    if (!rect || !first || !second) return;
+    cancelGestureRef.current?.();
+    stopAnim();
+    pinchRef.current = {
+      ids: [first[0], second[0]],
+      camera: { ...cameraRef.current },
+      center: { x: (first[1].x + second[1].x) / 2 - rect.left, y: (first[1].y + second[1].y) / 2 - rect.top },
+      distance: Math.max(1, Math.hypot(first[1].x - second[1].x, first[1].y - second[1].y)),
+    };
+  };
+  const beginPan = (e: ReactPointerEvent) => {
+    stopAnim();
+    bgCanvasRef.current?.focus({ preventScroll: true });
+    const origCam = { ...cameraRef.current };
+    const startCX = e.clientX;
+    const startCY = e.clientY;
+    const move = (ev: PointerEvent) => {
+      if (spacePressRef.current && Math.hypot(ev.clientX - startCX, ev.clientY - startCY) > 3) {
+        spacePressRef.current.panned = true;
+      }
+      applyCamera({ ...origCam, x: origCam.x + ev.clientX - startCX, y: origCam.y + ev.clientY - startCY }, false);
+    };
+    const up = () => saveViewport(project.id, cameraRef.current);
+    beginGesture(e.pointerId, move, up, up);
+  };
   const handleBackgroundPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.button !== 1) return;
-    if ((e.target as Element).closest('.vs-ic-node, .vs-ic-frame-head, .vs-ic-popover, .vs-ic-ctx, .vs-ic-multiselect, .vs-graph-navigation, .vs-graph-minimap')) return;
+    if ((e.target as Element).closest('button, input, textarea, select, [contenteditable], .vs-ic-node, .vs-ic-frame-head, .vs-ic-popover, .vs-ic-ctx, .vs-ic-multiselect, .vs-ic-dock, .vs-graph-navigation, .vs-graph-minimap, .vs-ic-edge')) return;
     setContextMenu(null);
     setQuickAdd(null);
     bgCanvasRef.current?.focus({ preventScroll: true });
@@ -1097,17 +1295,17 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     const startSY = e.clientY - rect.top;
     const startWorld = screenToWorld(startSX, startSY, cameraRef.current);
 
-    if (activeTool === 'note' && !locked) {
+    if (e.button === 0 && !spaceDown && activeTool === 'note' && !locked) {
       createNodeAt(CANVAS_NODE_TYPES.note, startWorld.x, startWorld.y);
       onToolChange?.('select');
       return;
     }
-    if (activeTool === 'comment' && !locked) {
+    if (e.button === 0 && !spaceDown && activeTool === 'comment' && !locked) {
       createNodeAt(CANVAS_NODE_TYPES.comment, startWorld.x, startWorld.y);
       onToolChange?.('select');
       return;
     }
-    if (activeTool === 'frame' && !locked) {
+    if (e.button === 0 && !spaceDown && activeTool === 'frame' && !locked) {
       const frame: CanvasFrameRecord = { id: makeId('frame'), title: t('镜头分组'), x: Math.round(startWorld.x), y: Math.round(startWorld.y), width: 420, height: 280, color: 'neutral' };
       const next = structuredClone(liveCanvasRef.current);
       next.frames.push(frame);
@@ -1117,33 +1315,19 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       return;
     }
 
-    const shouldPan = e.button === 1 || activeTool === 'hand' || spaceDown;
+    const shouldPan = e.button === 1 || activeTool === 'hand' || spaceDown || e.pointerType === 'touch';
     if (shouldPan) {
+      beginPan(e);
+      return;
+    }
+    if (!locked && registeredTool?.onPointerDown) {
       stopAnim();
-      const origCam = { ...cameraRef.current };
-      const startCX = e.clientX;
-      const startCY = e.clientY;
-      const move = (ev: PointerEvent) => {
-        if (spacePressRef.current && Math.hypot(ev.clientX - startCX, ev.clientY - startCY) > 3) {
-          spacePressRef.current.panned = true;
-        }
-        applyCamera({
-          ...origCam,
-          x: origCam.x + (ev.clientX - startCX),
-          y: origCam.y + (ev.clientY - startCY),
-        }, false);
-      };
-      const up = () => {
-        saveViewport(project.id, cameraRef.current);
-        window.removeEventListener('pointermove', move);
-        window.removeEventListener('pointerup', up);
-      };
-      window.addEventListener('pointermove', move);
-      window.addEventListener('pointerup', up);
+      registry.runTool(activeTool, runtimeCtx, startWorld);
       return;
     }
 
     // Marquee selection
+    stopAnim();
     if (!e.shiftKey) {
       setSelectedSet(new Set());
       onSelect(null);
@@ -1158,48 +1342,57 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       if (w > 4 || h > 4) setMarquee({ x, y, w, h });
     };
     const up = (ev: PointerEvent) => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
       const curSX = ev.clientX - rect.left;
       const curSY = ev.clientY - rect.top;
       if (Math.abs(curSX - startSX) > 6 || Math.abs(curSY - startSY) > 6) {
         const a = screenToWorld(Math.min(startSX, curSX), Math.min(startSY, curSY), cameraRef.current);
         const b = screenToWorld(Math.max(startSX, curSX), Math.max(startSY, curSY), cameraRef.current);
-        const hits = liveCanvasRef.current.nodes.filter(
-          n => n.x + n.width >= a.x && n.x <= b.x && n.y + n.height >= a.y && n.y <= b.y,
-        );
-        const nextSet = new Set(hits.map(n => n.id));
+        const hits = spatialRef.current.queryNodes({ minX: a.x, minY: a.y, maxX: b.x, maxY: b.y });
+        const nextSet = new Set([...(e.shiftKey ? selectedSet : []), ...hits.map(n => n.id)]);
         setSelectedSet(nextSet);
-        onSelect(hits.length === 1 ? hits[0]!.id : null);
+        onSelect([...nextSet][0] ?? null);
       }
       setMarquee(null);
     };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+    beginGesture(e.pointerId, move, up, () => setMarquee(null));
   };
 
   // Start node drag (supports multi-selection & alignment snapping)
   const handleNodePointerDown = (e: ReactPointerEvent, node: CanvasNodeRecord) => {
-    if (e.button !== 0) return;
-    if ((e.target as Element).closest('button, input, textarea, select, [data-ic-port], [data-ic-no-drag], video, audio')) return;
+    if (e.button !== 0 && e.button !== 1) return;
+    if ((e.target as Element).closest('button, input, textarea, select, [contenteditable], [data-ic-port], [data-ic-no-drag], video, audio')) return;
     e.stopPropagation();
+    if (e.button === 1 || activeTool === 'hand' || spaceDown) {
+      beginPan(e);
+      return;
+    }
+    bgCanvasRef.current?.focus({ preventScroll: true });
     setContextMenu(null);
     setQuickAdd(null);
 
     const additive = e.shiftKey || e.metaKey || e.ctrlKey;
     const isAlready = selectedSet.has(node.id);
+    if (additive && isAlready) {
+      const next = new Set(selectedSet);
+      next.delete(node.id);
+      setSelectedSet(next);
+      onSelect([...next][0] ?? null);
+      return;
+    }
     const activeIds = new Set(isAlready ? selectedSet : additive ? [...selectedSet, node.id] : [node.id]);
     setSelectedSet(activeIds);
     if (!isAlready || !additive) onSelect(node.id);
 
-    if (locked || node.locked || activeTool === 'hand' || spaceDown) return;
+    if (locked || node.locked) return;
+    stopAnim();
 
     const startCX = e.clientX;
     const startCY = e.clientY;
     const origins = new Map<string, { x: number; y: number }>();
     for (const n of liveCanvasRef.current.nodes) {
-      if (activeIds.has(n.id)) origins.set(n.id, { x: n.x, y: n.y });
+      if (activeIds.has(n.id) && !n.locked) origins.set(n.id, { x: n.x, y: n.y });
     }
+    const snapAlignment = prepareAlignmentSnap(new Set(origins.keys()), baseCanvasRef.current.nodes);
     let moved = false;
     let latestDraft: Map<string, { x: number; y: number }> | null = null;
 
@@ -1208,7 +1401,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       const rawDy = (ev.clientY - startCY) / cameraRef.current.zoom;
       if (!moved && Math.hypot(ev.clientX - startCX, ev.clientY - startCY) < 3) return;
       moved = true;
-      const snap = computeAlignmentSnap(activeIds, { dx: rawDx, dy: rawDy }, liveCanvasRef.current.nodes, cameraRef.current.zoom);
+      const snap = snapAlignment({ dx: rawDx, dy: rawDy }, cameraRef.current.zoom);
       setGuides(snap.guides);
       const map = new Map<string, { x: number; y: number }>();
       for (const [id, origin] of origins) {
@@ -1219,27 +1412,28 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     };
 
     const up = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
       setGuides([]);
       if (moved && latestDraft) {
-        const next = structuredClone(liveCanvasRef.current);
+        const next = structuredClone(baseCanvasRef.current);
         next.nodes = next.nodes.map(n => {
           const d = latestDraft!.get(n.id);
           return d ? { ...n, x: d.x, y: d.y } : n;
         });
         setDraftNodes(null);
         commitCanvas(next, { syncSequence: false, syncBindings: false });
+      } else if (!additive && activeIds.size > 1) {
+        setSelectedSet(new Set([node.id]));
+        onSelect(node.id);
       }
     };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+    beginGesture(e.pointerId, move, up, () => { setGuides([]); setDraftNodes(null); });
   };
 
   // Node resize handle
   const handleNodeResize = (e: ReactPointerEvent, node: CanvasNodeRecord) => {
     if (e.button !== 0 || locked || node.locked) return;
     e.stopPropagation();
+    stopAnim();
     const plugin = registry.getNode(node.type);
     const minW = plugin?.minSize?.width ?? 160;
     const minH = plugin?.minSize?.height ?? 100;
@@ -1256,25 +1450,26 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       setDraftNodes(new Map([[node.id, { x: node.x, y: node.y, width: latestW, height: latestH }]]));
     };
     const up = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
       setDraftNodes(null);
-      const next = structuredClone(liveCanvasRef.current);
+      if (latestW === origW && latestH === origH) return;
+      const next = structuredClone(baseCanvasRef.current);
       next.nodes = next.nodes.map(n => (n.id === node.id ? { ...n, width: latestW, height: latestH } : n));
       commitCanvas(next, { syncSequence: false, syncBindings: false });
     };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+    beginGesture(e.pointerId, move, up, () => setDraftNodes(null));
   };
 
   // Frame drag (moves frame and all contained nodes together)
   const handleFramePointerDown = (e: ReactPointerEvent, frame: CanvasFrameRecord) => {
-    if (e.button !== 0 || (e.target as Element).closest('button, input') || locked) return;
+    if ((e.button !== 0 && e.button !== 1) || (e.target as Element).closest('button, input')) return;
     e.stopPropagation();
+    if (e.button === 1 || activeTool === 'hand' || spaceDown) { beginPan(e); return; }
+    if (locked) return;
+    stopAnim();
     const startCX = e.clientX;
     const startCY = e.clientY;
     const contained = liveCanvasRef.current.nodes.filter(
-      n => n.frameId === frame.id || (n.x >= frame.x && n.y >= frame.y && n.x + n.width <= frame.x + frame.width && n.y + n.height <= frame.y + frame.height),
+      n => !n.locked && (n.frameId === frame.id || (!n.frameId && n.x >= frame.x && n.y >= frame.y && n.x + n.width <= frame.x + frame.width && n.y + n.height <= frame.y + frame.height)),
     );
     const origins = new Map(contained.map(n => [n.id, { x: n.x, y: n.y }]));
     let moved = false;
@@ -1294,12 +1489,10 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       setDraftNodes(nmap);
     };
     const up = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
       setDraftFrames(null);
       setDraftNodes(null);
       if (moved) {
-        const next = structuredClone(liveCanvasRef.current);
+        const next = structuredClone(baseCanvasRef.current);
         next.frames = next.frames.map(f => (f.id === frame.id ? { ...f, ...latestFrame } : f));
         if (latestNodes) {
           next.nodes = next.nodes.map(n => {
@@ -1310,35 +1503,33 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         commitCanvas(next, { syncSequence: false, syncBindings: false });
       }
     };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+    beginGesture(e.pointerId, move, up, () => { setDraftFrames(null); setDraftNodes(null); });
   };
 
   // Start dragging a wire from a port (with magnetic snap + drop-wire-to-create)
-  const startWireDrag = (node: CanvasNodeRecord, port: CanvasPortSpec, startClient: { clientX: number; clientY: number }) => {
+  const startWireDrag = (node: CanvasNodeRecord, port: CanvasPortSpec, startClient: { clientX: number; clientY: number; pointerId?: number; button?: number }) => {
     if (locked) return;
+    if (startClient.button !== undefined && startClient.button !== 0) return;
+    stopAnim();
     const shell = shellRef.current;
     if (!shell) return;
     const rect = shell.getBoundingClientRect();
     const startW = screenToWorld(startClient.clientX - rect.left, startClient.clientY - rect.top, cameraRef.current);
 
-    let current: WireDragState = { fromNode: node.id, fromPort: port, currentX: startW.x, currentY: startW.y };
-    setWireDrag(current);
-
-    const move = (ev: PointerEvent) => {
+    const wireAt = (ev: PointerEvent, source: CanvasPortSpec): WireDragState => {
       const w = screenToWorld(ev.clientX - rect.left, ev.clientY - rect.top, cameraRef.current);
       // Find closest compatible port within magnetic capture radius
       const snapRadius = Math.max(22, 26 / cameraRef.current.zoom);
       let best: WireDragState['snapTarget'] | undefined;
       let bestDist = snapRadius;
-      for (const candidate of liveCanvasRef.current.nodes) {
+      for (const candidate of spatialRef.current.queryNodes({ minX: w.x - snapRadius, minY: w.y - snapRadius, maxX: w.x + snapRadius, maxY: w.y + snapRadius })) {
         if (candidate.id === node.id) continue;
-        const cPorts = nodePortsMap.get(candidate.id) ?? [];
+        const cPorts = nodePortsRef.current.get(candidate.id) ?? [];
         for (const cp of cPorts) {
-          if (cp.direction === port.direction) continue;
-          const compatible = port.direction === 'output'
-            ? isPortCompatible(port.kind, cp.kind)
-            : isPortCompatible(cp.kind, port.kind);
+          if (cp.direction === source.direction) continue;
+          const compatible = source.direction === 'output'
+            ? isPortCompatible(source.kind, cp.kind)
+            : isPortCompatible(cp.kind, source.kind);
           if (!compatible) continue;
           const anchor = portAnchorWorld(candidate, cPorts, cp.id, cp.direction);
           const d = Math.hypot(anchor.x - w.x, anchor.y - w.y);
@@ -1348,35 +1539,40 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
           }
         }
       }
-      current = { ...current, currentX: best ? best.x : w.x, currentY: best ? best.y : w.y, snapTarget: best };
-      setWireDrag(current);
+      return { fromNode: node.id, fromPort: source, currentX: best?.x ?? w.x, currentY: best?.y ?? w.y, snapTarget: best };
     };
 
+    const move = (ev: PointerEvent) => {
+      const source = nodePortsRef.current.get(node.id)?.find(entry => entry.id === port.id && entry.direction === port.direction);
+      setWireDrag(source ? wireAt(ev, source) : null);
+    };
     const up = (ev: PointerEvent) => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
       setWireDrag(null);
+      const source = currentPorts(node.id).find(entry => entry.id === port.id && entry.direction === port.direction);
+      if (!source) return;
+      const current = wireAt(ev, source);
       if (current.snapTarget) {
         const target = current.snapTarget;
-        const fromNode = port.direction === 'output' ? node.id : target.nodeId;
-        const fromPort = port.direction === 'output' ? port.id : target.port.id;
-        const toNode = port.direction === 'output' ? target.nodeId : node.id;
-        const toPort = port.direction === 'output' ? target.port.id : port.id;
-        const kind = port.direction === 'output' ? port.kind : target.port.kind;
-        const role = target.port.role ?? port.role ?? 'data';
-        if (hasCycle(liveCanvasRef.current.edges, fromNode, toNode)) {
-          onNotify(t('连线会形成循环，已阻止'), 'warning');
-          return;
-        }
-        const next = structuredClone(liveCanvasRef.current);
+        const targetPort = currentPorts(target.nodeId).find(entry => entry.id === target.port.id && entry.direction !== source.direction);
+        if (!targetPort) return;
+        const fromNode = source.direction === 'output' ? node.id : target.nodeId;
+        const toNode = source.direction === 'output' ? target.nodeId : node.id;
+        const input = source.direction === 'input' ? source : targetPort;
+        const output = source.direction === 'output' ? source : targetPort;
+        if (!isPortCompatible(output.kind, input.kind)) return;
+        const fromPort = output.id, toPort = input.id, kind = output.kind;
+        const role = input.role ?? output.role ?? 'data';
+        const next = structuredClone(baseCanvasRef.current);
         // Single-input ports replace any existing incoming edge (e.g. shot prev, film output input)
-        const targetPorts = nodePortsMap.get(toNode) ?? [];
-        const tp = targetPorts.find(p => p.id === toPort);
-        if (tp && !tp.multiple) {
+        if (!input.multiple) {
           next.edges = next.edges.filter(e => !(e.toNode === toNode && e.toPort === toPort));
         }
         if (role === 'sequence') {
           next.edges = next.edges.filter(e => !(e.role === 'sequence' && e.fromNode === fromNode && e.fromPort === fromPort));
+        }
+        if (hasCycle(next.edges, fromNode, toNode)) {
+          onNotify(t('连线会形成循环，已阻止'), 'warning');
+          return;
         }
         const eid = `e:${fromNode}:${fromPort}->${toNode}:${toPort}`;
         if (!next.edges.some(e => e.id === eid)) {
@@ -1390,14 +1586,14 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         const sx = ev.clientX - rect.left;
         const sy = ev.clientY - rect.top;
         const w = screenToWorld(sx, sy, cameraRef.current);
-        if (Math.hypot(w.x - startW.x, w.y - startW.y) > 24) {
+        if (sx >= 0 && sy >= 0 && sx <= rect.width && sy <= rect.height && Math.hypot(w.x - startW.x, w.y - startW.y) * cameraRef.current.zoom > 24) {
           setQuickQuery('');
-          setQuickAdd({ screenX: sx, screenY: sy, worldX: w.x, worldY: w.y, source: { nodeId: node.id, port } });
+          setQuickAdd({ screenX: sx, screenY: sy, worldX: w.x, worldY: w.y, source: { nodeId: node.id, port: source } });
         }
       }
     };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+    beginGesture(startClient.pointerId, move, up, () => setWireDrag(null));
+    setWireDrag({ fromNode: node.id, fromPort: port, currentX: startW.x, currentY: startW.y });
   };
 
   // Disconnect an edge
@@ -1471,8 +1667,11 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
   // Quick-add filtered node list
   const quickItems = useMemo(() => {
     if (!quickAdd) return [];
-    const base = quickAdd.source
-      ? registry.compatibleNodesForPort(quickAdd.source.port.kind, quickAdd.source.port.direction, liveCanvas, project).map(item => item.plugin)
+    const source = quickAdd.source;
+    const port = source && nodePortsMap.get(source.nodeId)?.find(entry => entry.id === source.port.id && entry.direction === source.port.direction);
+    if (source && !port) return [];
+    const base = port
+      ? registry.compatibleNodesForPort(port.kind, port.direction, liveCanvas, project).map(item => item.plugin)
       : registry.listNodes(undefined, { creatableOnly: true });
     const q = quickQuery.trim().toLowerCase();
     if (!q) return base;
@@ -1481,17 +1680,17 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       p.type.toLowerCase().includes(q) ||
       (p.searchKeywords ?? []).some(k => k.toLowerCase().includes(q)),
     );
-  }, [liveCanvas, project, quickAdd, quickQuery, registry]);
+  }, [liveCanvas, nodePortsMap, project, quickAdd, quickQuery, registry, registryVersion]);
 
   // Running AI node IDs for data-flow animation on incoming wires
   const runningNodeIds = useMemo(
-    () => new Set(liveCanvas.nodes.filter(n => n.data?.status === 'running').map(n => n.id)),
-    [liveCanvas.nodes],
+    () => new Set(baseCanvas.nodes.filter(n => n.data?.status === 'running').map(n => n.id)),
+    [baseCanvas.nodes],
   );
 
   // Double-click empty canvas opens quick-add menu
   const handleDoubleClick = (e: ReactMouseEvent) => {
-    if ((e.target as Element).closest('.vs-ic-node, .vs-ic-frame-head, button, input, textarea')) return;
+    if ((e.target as Element).closest('.vs-ic-node, .vs-ic-frame-head, .vs-ic-popover, .vs-ic-ctx, .vs-graph-minimap, button, input, textarea')) return;
     const shell = shellRef.current;
     if (!shell || locked) return;
     const rect = shell.getBoundingClientRect();
@@ -1523,7 +1722,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     }
   };
 
-  const cursorMode = spaceDown || activeTool === 'hand' ? 'grab' : activeTool === 'frame' || activeTool === 'note' || activeTool === 'comment' ? 'crosshair' : 'default';
+  const cursorMode = spaceDown || activeTool === 'hand' ? 'grab' : activeTool === 'frame' || activeTool === 'note' || activeTool === 'comment' ? 'crosshair' : !locked && registeredTool?.onPointerDown ? registeredTool.cursor ?? 'crosshair' : 'default';
 
   return (
     <div
@@ -1532,9 +1731,10 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       data-tool={activeTool}
       data-lod={lod}
       style={{ cursor: cursorMode }}
+      onPointerDownCapture={handleTouchPointerDown}
       onPointerDown={handleBackgroundPointerDown}
       onPointerMove={e => {
-        if (reducedMotion()) return;
+        if (reducedMotion() || cameraRef.current.zoom < 0.35 || baseCanvasRef.current.nodes.length > 300) return;
         const rect = shellRef.current?.getBoundingClientRect();
         if (!rect) return;
         const w = screenToWorld(e.clientX - rect.left, e.clientY - rect.top, cameraRef.current);
@@ -1565,7 +1765,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         }}
       >
         {/* Frames (background spatial groups) */}
-        {liveCanvas.frames.map(frame => (
+        {visibleFrames.map(frame => (
           <div
             key={frame.id}
             data-ic-frame-id={frame.id}
@@ -1608,17 +1808,11 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
 
         {/* SVG wires & alignment guides */}
         <svg className="vs-ic-wires" aria-hidden="true">
-          {liveCanvas.edges.map(edge => {
-            const fromNode = nodeById.get(edge.fromNode);
-            const toNode = nodeById.get(edge.toNode);
-            if (!fromNode || !toNode) return null;
-            const a = portAnchorWorld(fromNode, nodePortsMap.get(fromNode.id) ?? [], edge.fromPort, 'output');
-            const b = portAnchorWorld(toNode, nodePortsMap.get(toNode.id) ?? [], edge.toPort, 'input');
-            const { d, midX, midY, angle } = bezierPath(a.x, a.y, b.x, b.y);
+          {visibleEdges.map(({ edge, d, midX, midY, angle }) => {
             const stroke = portColor(edge.kind);
             const isSeq = edge.role === 'sequence' || edge.kind === 'shot';
             const isRef = edge.role === 'reference';
-            const isFlowing = runningNodeIds.has(toNode.id);
+            const isFlowing = runningNodeIds.has(edge.toNode);
             const hovered = hoveredEdgeId === edge.id;
             return (
               <g
@@ -1638,7 +1832,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
                   fill="none"
                   strokeLinecap="round"
                 />
-                {isFlowing && (
+                {isFlowing && animateWires && (
                   <path
                     d={d}
                     stroke={stroke}
@@ -1649,7 +1843,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
                     className="vs-ic-flow-pulse"
                   />
                 )}
-                {isSeq && !isFlowing && (
+                {isSeq && !isFlowing && animateWires && (
                   <path
                     d={d}
                     stroke={stroke}
@@ -1661,7 +1855,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
                     className="vs-ic-seq-bit-stream"
                   />
                 )}
-                {isSeq && lod !== 'micro' && (
+                {isSeq && lod !== 'micro' && !denseOverview && (
                   <g transform={`translate(${midX}, ${midY}) rotate(${angle})`}>
                     <path d="M 4 0 L -3 -3.5 L -1.5 0 L -3 3.5 Z" fill={stroke} />
                   </g>
@@ -1704,16 +1898,18 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
           const ports = nodePortsMap.get(node.id) ?? [];
           const selected = selectedSet.has(node.id);
           const playing = node.id === playingShotId;
-          const shot = node.type === CANVAS_NODE_TYPES.shot ? project.shots.find(s => s.id === (node.refId ?? node.id)) : undefined;
-          const asset = node.type.startsWith('asset/') ? project.assets.find(a => a.id === (node.refId ?? node.id)) : undefined;
-          const incomingEdges = liveCanvas.edges.filter(e => e.toNode === node.id);
-          const outgoingEdges = liveCanvas.edges.filter(e => e.fromNode === node.id);
-          const activeAgent = activeAgents.find(a => a.nodeIds.includes(node.id));
+          const shot = node.type === CANVAS_NODE_TYPES.shot ? shotsById.get(node.refId ?? node.id) : undefined;
+          const asset = node.type.startsWith('asset/') ? assetsById.get(node.refId ?? node.id) : undefined;
+          const incomingEdges = edgesByNode.incoming.get(node.id) ?? [];
+          const outgoingEdges = edgesByNode.outgoing.get(node.id) ?? [];
+          const activeAgent = agentsByNode.get(node.id);
           const isFilm = node.id === CANVAS_SEQUENCE_NODE_ID;
           const isRunning = node.data?.status === 'running';
+          const nodeTitle = typeof node.data.title === 'string' ? node.data.title : undefined;
 
-          const inputs = ports.filter(p => p.direction === 'input');
-          const outputs = ports.filter(p => p.direction === 'output');
+          const simple = denseOverview && !selected && !playing && !wireDrag;
+          const inputs = simple ? [] : ports.filter(p => p.direction === 'input');
+          const outputs = simple ? [] : ports.filter(p => p.direction === 'output');
 
           return (
             <div
@@ -1740,8 +1936,10 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
 
               {/* Plugin card body */}
               <div className="vs-ic-node-body">
-                {plugin ? (
-                  (plugin.renderCard({
+                {simple ? (
+                  <div className="vs-ic-fallback"><strong>{shot?.title ?? asset?.name ?? nodeTitle ?? plugin?.title() ?? node.type}</strong></div>
+                ) : plugin ? (
+                  <CanvasPluginCard plugin={plugin} card={{
                     node,
                     ctx: runtimeCtx,
                     selected,
@@ -1753,7 +1951,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
                     outgoingEdges,
                     activeAgent,
                     onStartWire: (port, ev) => startWireDrag(node, port, ev),
-                  }) as ReactNode)
+                  }} />
                 ) : (
                   <div className="vs-ic-fallback">
                     <strong>{node.type}</strong>
@@ -1778,7 +1976,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
                     style={{ top, '--vs-port-color': portColor(port.kind) } as CSSProperties}
                     onPointerDown={e => {
                       e.stopPropagation();
-                      startWireDrag(node, port, { clientX: e.clientX, clientY: e.clientY });
+                      startWireDrag(node, port, e);
                     }}
                   >
                     <span className="vs-ic-port-label">{port.label}</span>
@@ -1802,7 +2000,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
                     style={{ top, '--vs-port-color': portColor(port.kind) } as CSSProperties}
                     onPointerDown={e => {
                       e.stopPropagation();
-                      startWireDrag(node, port, { clientX: e.clientX, clientY: e.clientY });
+                      startWireDrag(node, port, e);
                     }}
                   >
                     <span className="vs-ic-port-label">{port.label}</span>
@@ -2006,9 +2204,9 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       {/* Right HUD: Zoom bar + interactive Minimap */}
       <div className="vs-graph-hud-right">
         <div className="vs-graph-navigation" role="toolbar" aria-label={t('画布缩放')}>
-          <button type="button" aria-label={t('缩小画布')} onClick={() => applyCamera(zoomAtPoint(cameraRef.current, cameraRef.current.zoom / 1.2, size.width / 2, size.height / 2))}><Icon name="minus" /></button>
-          <button type="button" className="vs-zoom-value" aria-label={t('画布 100%')} onClick={() => applyCamera(zoomAtPoint(cameraRef.current, 1, size.width / 2, size.height / 2))}>{Math.round(camera.zoom * 100)}%</button>
-          <button type="button" aria-label={t('放大画布')} onClick={() => applyCamera(zoomAtPoint(cameraRef.current, cameraRef.current.zoom * 1.2, size.width / 2, size.height / 2))}><Icon name="plus" /></button>
+          <button type="button" aria-label={t('缩小画布')} onClick={() => { stopAnim(); applyCamera(zoomAtPoint(cameraRef.current, cameraRef.current.zoom / 1.2, size.width / 2, size.height / 2)); }}><Icon name="minus" /></button>
+          <button type="button" className="vs-zoom-value" aria-label={t('画布 100%')} onClick={() => { stopAnim(); applyCamera(zoomAtPoint(cameraRef.current, 1, size.width / 2, size.height / 2)); }}>{Math.round(camera.zoom * 100)}%</button>
+          <button type="button" aria-label={t('放大画布')} onClick={() => { stopAnim(); applyCamera(zoomAtPoint(cameraRef.current, cameraRef.current.zoom * 1.2, size.width / 2, size.height / 2)); }}><Icon name="plus" /></button>
           <span className="vs-separator" />
           <button type="button" aria-label={t('聚焦选中')} title={t('聚焦选中')} disabled={!selectedSet.size} onClick={() => {
             const first = liveCanvas.nodes.find(n => selectedSet.has(n.id));
@@ -2017,9 +2215,9 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
           <button type="button" aria-label={t('全图概览')} title={t('全图概览')} onClick={() => animateTo(computeFitCamera(liveCanvas.nodes, liveCanvas.frames, size.width, size.height))}><Icon name="fit" /></button>
           <button type="button" aria-label={t('整理画布')} title={t('整理画布')} disabled={locked} onClick={arrange}><Icon name="grid" /></button>
         </div>
-        <div className="vs-graph-minimap" aria-hidden="true" title={t('拖动或点击定位画布')}>
+        <div className="vs-graph-minimap" title={t('拖动或点击定位画布')}>
           <Minimap
-            canvasDoc={liveCanvas}
+            canvasDoc={baseCanvas.nodes.length > 300 ? baseCanvas : liveCanvas}
             camera={camera}
             viewWidth={size.width}
             viewHeight={size.height}

@@ -4,9 +4,9 @@ import {readFile,mkdir,readdir,rename,open,rm} from 'node:fs/promises';
 import {resolve,join,relative,isAbsolute} from 'node:path';
 import {homedir} from 'node:os';
 import {createProject,compileSpec,defaultSceneSource,updateShot,updateTarget,validateProject,reorderShots} from '../core/index.ts';
-import {applyCanvasToProject,demoteShotToDraftNode,isLayoutOnlyProjectDiff,promoteDraftShotToSequence,reconcileCanvasWithProject} from '../core/canvas.ts';
+import {applyCanvasToProject,assertCanvasDocument,demoteShotToDraftNode,hasCycle,isLayoutOnlyProjectDiff,promoteDraftShotToSequence,reconcileCanvasWithProject} from '../core/canvas.ts';
 import {alignNodes,autoArrangeCanvas} from '../client/canvas/snap.ts';
-import type {CanvasEdgeRecord,CanvasFrameRecord,CanvasNodeRecord} from '../shared/canvas-types.ts';
+import type {CanvasDocumentV1,CanvasEdgeRecord,CanvasFrameRecord,CanvasNodeRecord} from '../shared/canvas-types.ts';
 import {formatAss,formatSrt,projectSubtitles} from '../core/subtitles.ts';
 import type {VideoProject,StudioSnapshot,TaskState,TimelineExchangeRecord,EnvironmentSettings,ProviderGroup,RpcResult,SceneSource,Shot,ModelRoute,TtsSettings,AudioClip,VideoClip} from '../shared/types.ts';
 import type {HostContext} from './platform.ts';
@@ -75,6 +75,7 @@ export class StudioService {
   private previzRun?:{projectId:string;shotId:string;controller:AbortController;result:Promise<PrevizRecord>};
   private commands:Promise<unknown>=Promise.resolve();
   private providers:ProviderGroup[]=[];private previewUrl:string|null=null;private previewRevision:number|null=null;private assetBaseUrl:string|null=null;
+  private previewContentRevision:number|null=null;
   private settings:EnvironmentSettings;private initialized:Promise<void>;private disposed=false;
   private readonly baseDirectory:string;
   private readonly restoreRecent:boolean;
@@ -97,7 +98,7 @@ export class StudioService {
     const recent=this.restoreRecent?await this.store.recent():[];
     if(recent[0])try{this.project=await this.store.open(recent[0].path);this.root=recent[0].path;await this.recoverTask();await this.refreshPreview();}catch{/* Recent path may have been moved; keep the picker usable. */}
   }
-  async snapshot():Promise<StudioSnapshot>{await this.initialized;const credentials=this.credentials();return structuredClone({project:this.project,root:this.root,task:this.task,previewUrl:this.previewUrl,previewRevision:this.previewRevision,assetBaseUrl:this.assetBaseUrl,audioUrl:this.audioUrl,tts:{...this.tts,apiKey:undefined},ttsConfigured:!!(await credentials?.resolve('DSH_VIDEO_STUDIO_TTS_API_KEY')),providers:this.providers,environment:detectEnvironment(this.settings),recent:await this.store.recent()});}
+  async snapshot():Promise<StudioSnapshot>{await this.initialized;const credentials=this.credentials();return structuredClone({project:this.project,root:this.root,task:this.task,previewUrl:this.previewUrl,previewRevision:this.previewRevision,previewContentRevision:this.previewContentRevision,assetBaseUrl:this.assetBaseUrl,audioUrl:this.audioUrl,tts:{...this.tts,apiKey:undefined},ttsConfigured:!!(await credentials?.resolve('DSH_VIDEO_STUDIO_TTS_API_KEY')),providers:this.providers,environment:detectEnvironment(this.settings),recent:await this.store.recent()});}
   /** Trusted host port: generated paths never cross the public RPC or model tool surface. */
   async inspectMediaProject(){await this.initialized;const {project}=this.required();return {revision:project.revision,shotIds:project.shots.map(shot=>shot.id)};}
   async authorizeMediaOperation(operation:MediaOperation,shotId?:string,expectedFingerprint?:string):Promise<string>{
@@ -246,14 +247,14 @@ export class StudioService {
     if(!this.project||!this.root)return;
     this.assetBaseUrl=await this.renderer.assetBaseUrl(this.root);
     for(const output of this.project.outputs){output.path=join(this.root,'exports',output.id,'video.mp4');output.url=new URL(`exports/${encodeURIComponent(output.id)}/video.mp4`,this.assetBaseUrl).href;}
-    try{compileSpec(this.project);}catch{this.previewUrl=null;this.previewRevision=null;this.audioUrl=null;return;}
-    this.previewUrl=await this.renderer.preview(this.root,this.project);this.previewRevision=this.project.revision;
+    try{compileSpec(this.project);}catch{this.previewUrl=null;this.previewRevision=null;this.previewContentRevision=null;this.audioUrl=null;return;}
+    this.previewUrl=await this.renderer.preview(this.root,this.project);this.previewRevision=this.project.revision;this.previewContentRevision=this.previewRevision;
     this.audioUrl=await this.renderer.audioPreview(this.root,this.project,this.settings);
     for(const output of this.project.outputs){output.path=join(this.root,'exports',output.id,'video.mp4');output.url=new URL(`exports/${encodeURIComponent(output.id)}/video.mp4`,this.assetBaseUrl).href;}
   }
   private async refreshAfterCommit():Promise<void>{
     try{await this.refreshPreview();}catch(error){
-      this.previewUrl=null;this.previewRevision=null;this.audioUrl=null;
+      this.previewUrl=null;this.previewRevision=null;this.previewContentRevision=null;this.audioUrl=null;
       const message=await this.redact(error instanceof Error?error.message:String(error)),now=new Date().toISOString();
       const failed:RecordedTask={id:randomUUID(),kind:'preview',status:'failed',progress:0,message:'工程已保存，预览准备失败：'+message,error:message,startedAt:now,finishedAt:now,revision:this.required().project.revision,failure:taskFailure(error,'preview_refresh'),recordVersion:1,request:this.recordedRequest('preview',{})};
       // Saving during export must still acknowledge the committed edit and keep the export owner.
@@ -261,10 +262,27 @@ export class StudioService {
       try{await this.writeTaskJournal(this.required().root,failed);}catch{failed.message+='；任务日志写入失败，请检查工程目录权限';}
     }
   }
-  private async persist(next:VideoProject,sources:Record<string,SceneSource>={},label='编辑工程',historyGroup?:string,options:{skipPreviewRefresh?:boolean}={}){
+  private async persist(next:VideoProject,sources:Record<string,SceneSource>={},label='编辑工程',historyGroup?:string,options:{skipPreviewRefresh?:boolean;releaseCanvasMediaRequest?:{nodeId:string;requestId:string}}={}){
     const {root,project:current}=this.required();const previousRevision=current.revision;next=structuredClone(next);next.revision=current.revision+1;this.fitAudio(next);
+    // Preserve the existing scene when a shot is moved out of the main cut, and
+    // restore it on promotion. The draft travels with the project archive.
+    const nextCanvas=next.extensions.canvas as CanvasDocumentV1|undefined;
+    const priorCanvas=current.extensions.canvas as CanvasDocumentV1|undefined;
+    if(Array.isArray(nextCanvas?.nodes)){
+      for(const node of nextCanvas.nodes){
+        if(node?.type!=='storyboard/draft-shot'||!node.data?.sourceShot)continue;
+        const previous=current.shots.find(s=>s.id===node.data.sourceShotId);
+        if(!previous||next.shots.some(s=>s.id===previous.id))continue;
+        try{node.data.sourceScene=await this.store.readSource(root,previous,current.revision);}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+      }
+      for(const node of Array.isArray(priorCanvas?.nodes)?priorCanvas.nodes:[]){
+        if(node?.type!=='storyboard/draft-shot'||!node.data?.sourceScene||nextCanvas.nodes.some(n=>n?.id===node.id))continue;
+        const restored=next.shots.find(s=>s.id===node.data.sourceShotId&&!current.shots.some(old=>old.id===s.id));
+        if(restored&&usesCodeVisual(restored)&&sources[restored.id]===undefined)sources={...sources,[restored.id]:parseSceneSource(JSON.stringify(node.data.sourceScene))};
+      }
+    }
     if(Object.keys(sources).length)assertProductionOperation(next,'code',Object.keys(sources));
-    this.project=await this.store.commit(root,next,sources,{expectedRevision:current.revision,label,historyGroup});
+    this.project=await this.store.commit(root,next,sources,{expectedRevision:current.revision,label,historyGroup,releaseCanvasMediaRequest:options.releaseCanvasMediaRequest});
     if(options.skipPreviewRefresh){
       // Spatial-only canvas edits keep an already-fresh preview valid without re-rendering frames.
       if(this.previewUrl&&this.previewRevision===previousRevision)this.previewRevision=this.project.revision;
@@ -312,6 +330,7 @@ export class StudioService {
   }
   /** Edits may change content, never the host's authority or the origin of an existing file. */
   private assertPublicProjectUpdate(current:VideoProject,next:VideoProject):void{
+    if(next.extensions?.canvas!==undefined&&JSON.stringify(current.extensions.canvas)!==JSON.stringify(next.extensions.canvas))assertCanvasDocument(next.extensions.canvas);
     if(next.schemaVersion!==current.schemaVersion||productionPolicyFingerprint(current)!==productionPolicyFingerprint(next))throw new Error('普通保存不能更改制作模式、许可或工程格式');
     for(const key of ['mediaApplications','workflowApplications','workflowInitializations','importApplications','directorDocument','directorApprovedDocument','previzApprovals'])if(JSON.stringify(current.extensions[key])!==JSON.stringify(next.extensions[key]))throw new Error('普通编辑不能伪造媒体任务或协作采用回执');
     for(const asset of next.assets){
@@ -747,7 +766,11 @@ export class StudioService {
           else if(operation==='import'){await this.importLocal(data,true);}
           else throw new Error('音频操作无效');break;
         }
-        case 'audio.sfx':{this.assertIdle();const bytes=synthesizeLocalSfx(data.spec);await this.importLocal({...data,mime:'audio/wav',name:String(data.name||'本地音效')+'.wav',dataBase64:Buffer.from(bytes).toString('base64'),role:'sfx'},true);break;}
+        case 'audio.sfx':{
+          this.assertIdle();const bytes=synthesizeLocalSfx(data.spec);
+          await this.importLocal({...data,mime:'audio/wav',name:String(data.name||'本地音效')+'.wav',dataBase64:Buffer.from(bytes).toString('base64'),role:'sfx'},data.assetOnly!==true);
+          break;
+        }
         case 'director.document.get':{
           const {project}=this.required();
           return {ok:true,value:{document:readDirectorDocument(project),previousApprovedDocument:readPreviousDirectorApproval(project)}};
@@ -841,6 +864,7 @@ export class StudioService {
         }
         case 'thumbnails':{this.assertRevision(data,true);const {root,project}=this.required();const frames=await this.renderer.thumbnails(root,project,this.settings,data.frames);return {ok:true,value:{projectId:project.id,revision:project.revision,frames}};}
         case 'canvas.inspect':{
+          this.assertRevision(data);
           const {project}=this.required();
           const canvas=reconcileCanvasWithProject(project);
           const offset=typeof data.offset==='number'&&Number.isFinite(data.offset)?Math.max(0,Math.floor(data.offset)):0;
@@ -849,19 +873,32 @@ export class StudioService {
           const nextOffset=offset+nodes.length<canvas.nodes.length?offset+nodes.length:null;
           return {ok:true,value:{projectId:project.id,revision:project.revision,offset,limit,totalNodes:canvas.nodes.length,nextOffset,nodes,edges:canvas.edges,frames:canvas.frames,sequenceNodeId:canvas.sequenceNodeId,viewport:canvas.viewport}};
         }
+        case 'canvas.discard-media-request':{
+          if(callerSessionId)throw new Error('请在工作台放弃未受理的画布生成请求');
+          this.assertIdle();this.assertRevision(data,true);
+          const {project}=this.required(),canvas=reconcileCanvasWithProject(project);
+          const node=canvas.nodes.find(node=>node.id===data.nodeId);
+          if(!node||node.locked||typeof data.clientRequestId!=='string')throw new Error('节点生成请求已变化，请刷新后继续');
+          node.data.mediaRequest=null;
+          const next=applyCanvasToProject(project,canvas,{syncSequence:false,syncBindings:false});
+          await this.persist(next,{},'放弃未受理的画布生成请求','canvas-layout',{skipPreviewRefresh:true,releaseCanvasMediaRequest:{nodeId:node.id,requestId:data.clientRequestId}});
+          return {ok:true,value:{discarded:true}};
+        }
         case 'canvas.mutate':{
           this.assertIdle();
           this.assertRevision(data,true);
           const {project}=this.required();
           let nextProject=structuredClone(project);
           let focusNodeId:string|undefined;
+          if(data.promoteDraftNodeId!==undefined&&data.demoteShotId!==undefined)throw new Error('一次只能提升或移出一个镜头');
           if(typeof data.promoteDraftNodeId==='string'){
             nextProject=promoteDraftShotToSequence(nextProject,data.promoteDraftNodeId);
             focusNodeId=nextProject.shotOrder.at(-1);
           }
           if(typeof data.demoteShotId==='string'){
+            const existingDraftIds=new Set(reconcileCanvasWithProject(nextProject).nodes.map(n=>n.id));
             nextProject=demoteShotToDraftNode(nextProject,data.demoteShotId);
-            focusNodeId=reconcileCanvasWithProject(nextProject).nodes.find(n=>n.type==='storyboard/draft-shot')?.id;
+            focusNodeId=reconcileCanvasWithProject(nextProject).nodes.find(n=>n.type==='storyboard/draft-shot'&&!existingDraftIds.has(n.id))?.id;
           }
           const canvas=reconcileCanvasWithProject(nextProject);
           if(Array.isArray(data.removeNodeIds)){
@@ -877,12 +914,17 @@ export class StudioService {
           }
           if(Array.isArray(data.upsertNodes)){
             for(const raw of data.upsertNodes){
-              if(!raw||typeof raw!=='object')continue;
+              if(!raw||typeof raw!=='object'||Array.isArray(raw))throw new Error('画布节点无效');
               const node=raw as Partial<CanvasNodeRecord>;
-              if(typeof node.id!=='string'||!node.id.trim()||typeof node.type!=='string'||!node.type.trim())continue;
+              if(typeof node.id!=='string'||!node.id.trim()||typeof node.type!=='string'||!node.type.trim())throw new Error('画布节点 ID 或类型无效');
               const existingIdx=canvas.nodes.findIndex(n=>n.id===node.id);
               const existing=existingIdx>=0?canvas.nodes[existingIdx]!:undefined;
               const isSystemBacked=!!existing&&(nextProject.shots.some(s=>s.id===existing.id)||nextProject.assets.some(a=>a.id===existing.id)||existing.id===canvas.sequenceNodeId);
+              if(!isSystemBacked&&['storyboard/shot','storyboard/film-output','asset/image','asset/text','asset/audio','asset/video'].includes(node.type))throw new Error('不能创建伪造的镜头、资产或输出节点');
+              for(const key of ['x','y','width','height'] as const)if(node[key]!==undefined&&(!Number.isFinite(node[key])||((key==='width'||key==='height')&&node[key]!<=0)))throw new Error('画布节点位置或尺寸无效');
+              if(node.data!==undefined&&(!node.data||typeof node.data!=='object'||Array.isArray(node.data)))throw new Error('画布节点 data 必须为对象');
+              if(callerSessionId&&node.data&&Object.hasOwn(node.data,'mediaRequest'))throw new Error('节点生成请求由工作台管理');
+              if(node.data&&['sourceShotId','sourceShot','sourceClips','sourceScene'].some(key=>Object.hasOwn(node.data!,key)))throw new Error('备选镜头的原始内容须通过移至草稿命令保存');
               const merged:CanvasNodeRecord=existing?{
                 ...existing,
                 ...node,
@@ -904,15 +946,16 @@ export class StudioService {
               focusNodeId=merged.id;
             }
           }
+          const previousEdges=structuredClone(canvas.edges);
           if(Array.isArray(data.removeEdgeIds)){
             const remove=new Set(data.removeEdgeIds.filter((id:unknown):id is string=>typeof id==='string'));
             canvas.edges=canvas.edges.filter(e=>!remove.has(e.id));
           }
           if(Array.isArray(data.upsertEdges)){
             for(const raw of data.upsertEdges){
-              if(!raw||typeof raw!=='object')continue;
+              if(!raw||typeof raw!=='object'||Array.isArray(raw))throw new Error('画布连线无效');
               const edge=raw as Partial<CanvasEdgeRecord>;
-              if(typeof edge.fromNode!=='string'||typeof edge.toNode!=='string')continue;
+              if(typeof edge.fromNode!=='string'||typeof edge.toNode!=='string')throw new Error('画布连线端点无效');
               const id=typeof edge.id==='string'&&edge.id?edge.id:`edge-${edge.fromNode}-${edge.toNode}-${randomUUID().slice(0,8)}`;
               const record:CanvasEdgeRecord={
                 id,fromNode:edge.fromNode,fromPort:typeof edge.fromPort==='string'?edge.fromPort:'out',
@@ -920,6 +963,8 @@ export class StudioService {
                 kind:edge.kind??'any',...(edge.role?{role:edge.role}:{}),
               };
               const idx=canvas.edges.findIndex(e=>e.id===id);
+              if(record.role==='sequence'&&(!nextProject.shots.some(s=>s.id===record.fromNode)||!(nextProject.shots.some(s=>s.id===record.toNode)||record.toNode===canvas.sequenceNodeId)))throw new Error('主链连线只能连接镜头与成片输出');
+              if(hasCycle(canvas.edges.filter(e=>e.id!==id),record.fromNode,record.toNode))throw new Error('画布连线不能形成循环');
               if(idx>=0)canvas.edges[idx]=record;else canvas.edges.push(record);
             }
           }
@@ -930,9 +975,9 @@ export class StudioService {
           }
           if(Array.isArray(data.upsertFrames)){
             for(const raw of data.upsertFrames){
-              if(!raw||typeof raw!=='object')continue;
+              if(!raw||typeof raw!=='object'||Array.isArray(raw))throw new Error('画布分组无效');
               const frame=raw as Partial<CanvasFrameRecord>;
-              if(typeof frame.id!=='string'||!frame.id.trim())continue;
+              if(typeof frame.id!=='string'||!frame.id.trim())throw new Error('画布分组 ID 无效');
               const idx=canvas.frames.findIndex(f=>f.id===frame.id);
               const merged:CanvasFrameRecord=idx>=0?{...canvas.frames[idx]!,...frame}:{
                 id:frame.id,title:typeof frame.title==='string'?frame.title:'分组',
@@ -945,11 +990,12 @@ export class StudioService {
               if(!focusNodeId)focusNodeId=merged.id;
             }
           }
-          const updated=applyCanvasToProject(nextProject,canvas,{syncSequence:false,syncBindings:false});
+          const edgeChanged=(roles:string[])=>JSON.stringify(previousEdges.filter(e=>roles.includes(e.role??''))) !== JSON.stringify(canvas.edges.filter(e=>roles.includes(e.role??'')));
+          const updated=applyCanvasToProject(nextProject,canvas,{syncSequence:edgeChanged(['sequence']),syncBindings:true});
           this.assertPublicProjectUpdate(project,updated);
           const layoutOnly=isLayoutOnlyProjectDiff(project,updated);
           await this.persist({...updated,outputs:project.outputs},{},'智能体更新画布',layoutOnly?'canvas-layout':undefined,{skipPreviewRefresh:layoutOnly});
-          return {ok:true,value:{focusNodeId,revision:this.required().project.revision}};
+          return {ok:true,value:{focusNodeId,revision:this.required().project.revision,snapshot:await this.snapshot()}};
         }
         case 'canvas.layout':{
           this.assertIdle();
@@ -964,8 +1010,9 @@ export class StudioService {
             focusNodeId=project.shotOrder[0]??canvas.nodes[0]?.id;
           }else if(action==='align'){
             const mode=String(data.mode??'top') as Parameters<typeof alignNodes>[2];
+            if(!['left','center','right','top','middle','bottom','distribute-h','distribute-v'].includes(mode))throw new Error('未知画布对齐方式');
             const nodeIds=Array.isArray(data.nodeIds)?data.nodeIds.filter((id:unknown):id is string=>typeof id==='string'):[];
-            if(nodeIds.length<2)throw new Error('对齐至少需要 2 个节点');
+            if(canvas.nodes.filter(n=>nodeIds.includes(n.id)).length<(mode.startsWith('distribute-')?3:2))throw new Error('有效画布节点数量不足');
             const moved=alignNodes(canvas.nodes,new Set(nodeIds),mode);
             nextCanvas={...canvas,nodes:canvas.nodes.map(n=>moved[n.id]?{...n,x:moved[n.id]!.x,y:moved[n.id]!.y}:n)};
             focusNodeId=nodeIds[0];
@@ -989,7 +1036,7 @@ export class StudioService {
           }else throw new Error('未知画布布局操作');
           const updated=applyCanvasToProject(structuredClone(project),nextCanvas,{syncSequence:false,syncBindings:false});
           await this.persist({...updated,outputs:project.outputs},{},'整理画布布局','canvas-layout',{skipPreviewRefresh:true});
-          return {ok:true,value:{focusNodeId,revision:this.required().project.revision}};
+          return {ok:true,value:{focusNodeId,revision:this.required().project.revision,snapshot:await this.snapshot()}};
         }
         case 'source':{const {root,project}=this.required();const shot=project.shots.find(s=>s.id===data.shotId);if(!shot)throw new Error('镜头已不存在');return {ok:true,value:await this.store.readSource(root,shot)};}
         case 'saveSource':{this.assertIdle();const {root,project}=this.required();const shot=project.shots.find(s=>s.id===data.shotId);if(!shot)throw new Error('镜头已不存在');const source=parseSceneSource(JSON.stringify(data.source));await this.persist(project,{[shot.id]:source},'保存镜头源码');if(data.check!==false)await this.start('preview',async signal=>{const checked=await this.renderer.check(root,this.required().project,this.settings,signal);if(!checked.ok)throw renderCheckError(checked);await this.store.markSourceGood(root,shot);},shot.id,this.recordedRequest('preview',data));break;}

@@ -1,6 +1,6 @@
 # Infinite Canvas Plugin SDK
 
-`yingliu-video-studio` v3.0 exposes a plugin-based hybrid infinite canvas (**Canvas2D dot matrix + SVG Bezier wires & alignment guides + GPU-transformed virtualized DOM/React node layer**).
+`yingliu-video-studio` exposes an infinite canvas with a Canvas2D grid, SVG connections and guides, and a virtualized React node layer.
 
 ## Registry Access
 
@@ -46,6 +46,16 @@ const dispose = registry?.registerPack({
 
 Call `dispose()` in your plugin's `ctx.effect` cleanup to unregister cleanly.
 
+## Tools and commands
+
+Register a tool with `onPointerDown(ctx, { x, y })` to add it to the canvas toolbar. The callback receives world coordinates from a primary pointer action on empty canvas. An optional `onActivate(ctx)` returns cleanup for switching tools, project changes, unmounting, or unregistering. The five built-in tool IDs are reserved.
+
+Register a command with `run(ctx)` and a group to make it available in the command palette. Commands and tools can use canvas-local letter or digit shortcuts such as `J` or `Alt+J`. The workbench keeps its built-in and clipboard shortcuts.
+
+Each pack is validated before registration. IDs must be unique within each entry list. A later registration can override a previous entry and disposing it restores that entry. Port callbacks must return unique IDs, compatible directions and valid kinds. If a callback returns invalid ports, the card keeps its other functions and those ports are unavailable. Card render errors stay on the affected card. Tool and command errors appear in workbench feedback.
+
+Dynamic third-party port definitions are evaluated in the client. The host validates the document, its references, sequence constraints and revision, and controls which bindings can enter production. SDK callbacks run as trusted client plugin code.
+
 ## Core Types
 
 All SDK contracts live in:
@@ -63,13 +73,15 @@ All SDK contracts live in:
 | `builtin.code3d` | `code/scene`, `previz/blender` |
 | `builtin.review` | `review/contact-sheet`, `review/cut-detect` |
 
-> **Security & policy contract**: AI generation nodes MUST route through `ctx.mediaCommand`, respect `assertProductionOperation`, and obtain explicit user upload confirmation via `ctx.confirmAction` + `media.authorize-upload` before transmitting any local reference assets.
+AI media nodes reserve a stable request ID in their project before dispatch, then recover the original receipt through the host task APIs. Undo and redo preserve the current request association. A retry of an unconfirmed submission reuses that ID. A new generation is an explicit action. The workbench can discard a reservation after the host verifies in its submission queue that no task was accepted for it. Reference uploads require project-scoped consent from the workbench and the current production policy.
+
+Select an adopted project asset as a media node's `data.outputAssetId`. A generation candidate or a task ID has no output asset until the task has been adopted. Image, text and reference wires update shot bindings. Audio and video wires to shot inputs update shot-anchored clips under the current production policy. Existing clip timing and properties survive reconciliation. Disconnecting the final wire for a binding removes that binding while retaining the asset.
 
 ## Persistence & Layout Decoupling
 
 The canvas state is persisted at `project.extensions.canvas` (`CanvasDocumentV1`).
 - Layout-only mutations (node positions, sizes, frames, notes, comments, viewport) pass `isLayoutOnlyProjectDiff(prev, next) === true`.
-- `StudioService` saves these under history group `'canvas-layout'` with `{ skipPreviewRefresh: true }`, avoiding unnecessary preview rebuilds while keeping `previewRevision` intact.
+- `StudioService` saves layout changes under `'canvas-layout'`. A fresh preview remains valid for the new project revision, and its `previewContentRevision` identifies the existing player and thumbnails.
 
 ## Agent Spatial Tool (`video_canvas`) & Live Presence
 

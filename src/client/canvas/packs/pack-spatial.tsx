@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { CANVAS_NODE_TYPES } from '../../../shared/canvas-types.ts';
 import type { CanvasNodePlugin, CanvasPluginPack } from '../../../shared/canvas-plugin-sdk.ts';
 import { t } from '../../i18n.ts';
@@ -38,6 +37,7 @@ const notePlugin: CanvasNodePlugin = {
                 className={`vs-ic-swatch ${tint === swatch ? 'is-active' : ''}`}
                 data-tint={swatch}
                 aria-label={swatch}
+                disabled={ctx.locked}
                 onPointerDown={e => e.stopPropagation()}
                 onClick={() => ctx.updateNodeData(node.id, { tint: swatch })}
               />
@@ -106,7 +106,7 @@ const commentPlugin: CanvasNodePlugin = {
 };
 
 function CompareCard({ node, ctx, incomingEdges }: Parameters<CanvasNodePlugin['renderCard']>[0]) {
-  const [split, setSplit] = useState(typeof node.data.split === 'number' ? node.data.split : 50);
+  const split = typeof node.data.split === 'number' && Number.isFinite(node.data.split) ? Math.max(0, Math.min(100, node.data.split)) : 50;
   const edgeA = incomingEdges.find(e => e.toPort === 'a');
   const edgeB = incomingEdges.find(e => e.toPort === 'b');
   const resolveImage = (edge?: typeof edgeA): string | undefined => {
@@ -118,12 +118,12 @@ function CompareCard({ node, ctx, incomingEdges }: Parameters<CanvasNodePlugin['
       if (asset) return ctx.assetUrl(asset);
       if (ctx.shotThumbs[src.refId]) return ctx.shotThumbs[src.refId];
     }
-    return typeof src.data.url === 'string' ? src.data.url : undefined;
+    return undefined;
   };
-  const fallbackA = typeof node.data.assetA === 'string' ? ctx.project.assets.find(a => a.id === node.data.assetA) : undefined;
-  const fallbackB = typeof node.data.assetB === 'string' ? ctx.project.assets.find(a => a.id === node.data.assetB) : undefined;
-  const urlA = resolveImage(edgeA) || (fallbackA ? ctx.assetUrl(fallbackA) : undefined);
-  const urlB = resolveImage(edgeB) || (fallbackB ? ctx.assetUrl(fallbackB) : undefined);
+  const fallbackA = typeof node.data.assetA === 'string' ? ctx.project.assets.find(a => a.id === node.data.assetA && a.kind === 'image') : undefined;
+  const fallbackB = typeof node.data.assetB === 'string' ? ctx.project.assets.find(a => a.id === node.data.assetB && a.kind === 'image') : undefined;
+  const urlA = edgeA ? resolveImage(edgeA) : fallbackA ? ctx.assetUrl(fallbackA) : undefined;
+  const urlB = edgeB ? resolveImage(edgeB) : fallbackB ? ctx.assetUrl(fallbackB) : undefined;
   const images = ctx.project.assets.filter(a => a.kind === 'image');
 
   return (
@@ -145,9 +145,9 @@ function CompareCard({ node, ctx, incomingEdges }: Parameters<CanvasNodePlugin['
             min={0}
             max={100}
             value={split}
+            disabled={ctx.locked}
             onChange={e => {
               const next = Number(e.target.value);
-              setSplit(next);
               ctx.updateNodeData(node.id, { split: next });
             }}
           />
@@ -163,7 +163,8 @@ function CompareCard({ node, ctx, incomingEdges }: Parameters<CanvasNodePlugin['
       <div className="vs-ic-compare-pickers" onPointerDown={e => e.stopPropagation()}>
         <select
           aria-label={t('对比图 A')}
-          value={typeof node.data.assetA === 'string' ? node.data.assetA : ''}
+          value={(edgeA ? ctx.canvas.nodes.find(n => n.id === edgeA.fromNode)?.refId : fallbackA?.id) || ''}
+          disabled={ctx.locked || !!edgeA}
           onChange={e => ctx.updateNodeData(node.id, { assetA: e.target.value })}
         >
           <option value="">A: {t('未选')}</option>
@@ -171,7 +172,8 @@ function CompareCard({ node, ctx, incomingEdges }: Parameters<CanvasNodePlugin['
         </select>
         <select
           aria-label={t('对比图 B')}
-          value={typeof node.data.assetB === 'string' ? node.data.assetB : ''}
+          value={(edgeB ? ctx.canvas.nodes.find(n => n.id === edgeB.fromNode)?.refId : fallbackB?.id) || ''}
+          disabled={ctx.locked || !!edgeB}
           onChange={e => ctx.updateNodeData(node.id, { assetB: e.target.value })}
         >
           <option value="">B: {t('未选')}</option>

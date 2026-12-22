@@ -48,6 +48,7 @@ export function apply(ctx:ClientContext):void {
   assertClientContract(ctx);
   registerBuiltinCanvasPacks(defaultCanvasRegistry);
   globalThis.__YINGLIU_CANVAS_REGISTRY__=defaultCanvasRegistry;
+  ctx.effect(()=>()=>{if(globalThis.__YINGLIU_CANVAS_REGISTRY__===defaultCanvasRegistry)delete globalThis.__YINGLIU_CANVAS_REGISTRY__;},'video-studio: canvas registry lifetime');
   const abort=new AbortController();
   const controller=new StudioController(new RpcStudioApi(ctx.connection.rpc,abort.signal));
   let directEntry=false;

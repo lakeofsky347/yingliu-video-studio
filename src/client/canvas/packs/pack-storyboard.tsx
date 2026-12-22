@@ -16,7 +16,8 @@ const shotPlugin: CanvasNodePlugin = {
   ports: () => [
     { id: 'seq-in', label: t('上一镜'), direction: 'input', kind: 'shot', role: 'sequence' },
     { id: 'image-in', label: t('图片'), direction: 'input', kind: 'image', multiple: true, role: 'asset' },
-    { id: 'video-in', label: t('视频'), direction: 'input', kind: 'video', multiple: true, role: 'asset' },
+    { id: 'reference-in', label: t('参考图'), direction: 'input', kind: 'image', multiple: true, role: 'reference' },
+    { id: 'video-in', label: t('视频'), direction: 'input', kind: 'video', role: 'asset' },
     { id: 'audio-in', label: t('音频'), direction: 'input', kind: 'audio', multiple: true, role: 'asset' },
     { id: 'text-in', label: t('文本'), direction: 'input', kind: 'text', multiple: true, role: 'data' },
     { id: 'seq-out', label: t('下一镜'), direction: 'output', kind: 'shot', role: 'sequence' },

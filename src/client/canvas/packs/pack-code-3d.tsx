@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { PrevizSceneSpec, PrevizStatus } from '../../../shared/previz.ts';
 import { CANVAS_NODE_TYPES } from '../../../shared/canvas-types.ts';
 import type { CanvasNodePlugin, CanvasPluginPack } from '../../../shared/canvas-plugin-sdk.ts';
@@ -33,6 +33,7 @@ function CodeSceneCard({ node, ctx }: Parameters<CanvasNodePlugin['renderCard']>
       <select
         aria-label={t('关联镜头')}
         value={shotId}
+        disabled={ctx.locked}
         onChange={e => ctx.updateNodeData(node.id, { shotId: e.target.value })}
       >
         {ctx.project.shots.map(s => <option key={s.id} value={s.id}>{s.title}</option>)}
@@ -84,14 +85,17 @@ function BlenderPrevizCard({ node, ctx }: Parameters<CanvasNodePlugin['renderCar
   const shotId = (typeof node.data.shotId === 'string' && ctx.project.shots.some(s => s.id === node.data.shotId))
     ? node.data.shotId
     : ctx.project.shotOrder[0] || ctx.project.shots[0]?.id || '';
-  const [status, setStatus] = useState<PrevizStatus | null>(null);
+  const [result, setStatus] = useState<{ key: string; status: PrevizStatus } | null>(null);
+  const key = `${ctx.project.id}:${shotId}:${ctx.project.revision}`;
+  const status = result?.key === key ? result.status : null;
   const [busy, setBusy] = useState(false);
+  const running = useRef(false);
 
   useEffect(() => {
     if (!shotId) return;
     let active = true;
     ctx.apiCall<PrevizStatus>('previz.get', { projectId: ctx.project.id, shotId })
-      .then(res => { if (active) setStatus(res); })
+      .then(res => { if (active) setStatus({ key, status: res }); })
       .catch(() => { if (active) setStatus(null); });
     return () => { active = false; };
   }, [ctx.project.id, ctx.project.revision, shotId]);
@@ -101,10 +105,12 @@ function BlenderPrevizCard({ node, ctx }: Parameters<CanvasNodePlugin['renderCar
     : undefined;
 
   const render = async () => {
-    if (!status?.scope || busy || ctx.locked) return;
+    if (!status?.scope || status.rendering || running.current || ctx.locked) return;
+    running.current = true;
     setBusy(true);
     try {
       await ctx.mediaCommand('previz.render', {
+        projectId: ctx.project.id,
         ...status.scope,
         spec: { ...DEFAULT_PREVIZ_SCENE, output: 'image' },
       }, true);
@@ -112,6 +118,7 @@ function BlenderPrevizCard({ node, ctx }: Parameters<CanvasNodePlugin['renderCar
     } catch (err) {
       ctx.notify(err instanceof Error ? err.message : String(err), 'error');
     } finally {
+      running.current = false;
       setBusy(false);
     }
   };
@@ -125,6 +132,7 @@ function BlenderPrevizCard({ node, ctx }: Parameters<CanvasNodePlugin['renderCar
       <select
         aria-label={t('预演镜头')}
         value={shotId}
+        disabled={ctx.locked || busy}
         onChange={e => ctx.updateNodeData(node.id, { shotId: e.target.value })}
       >
         {ctx.project.shots.map(s => <option key={s.id} value={s.id}>{s.title}</option>)}
@@ -137,7 +145,7 @@ function BlenderPrevizCard({ node, ctx }: Parameters<CanvasNodePlugin['renderCar
         <p className="vs-ic-card-desc">{t('渲染白模关键帧、深度参考与预演视频。')}</p>
       )}
       <div className="vs-ic-card-actions">
-        <button type="button" className="vs-ic-action-primary" disabled={ctx.locked || busy || !status?.scope} onClick={() => void render()}>
+        <button type="button" className="vs-ic-action-primary" disabled={ctx.locked || busy || status?.rendering || !status?.scope} onClick={() => void render()}>
           <Icon name="cube" size={12} /> {busy ? t('渲染中') : t('渲染白模')}
         </button>
         <button type="button" className="vs-ic-pill-btn" onClick={() => ctx.openPanel('previz')}>

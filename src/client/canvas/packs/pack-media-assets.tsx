@@ -18,7 +18,7 @@ const assetImagePlugin: CanvasNodePlugin = {
     { id: 'image-out', label: t('图片'), direction: 'output', kind: 'image', multiple: true, role: 'asset' },
   ],
   renderCard: ({ node, ctx, asset, lod }) => {
-    const src = asset ? ctx.assetUrl(asset) : typeof node.data.url === 'string' ? node.data.url : '';
+    const src = asset?.kind === 'image' ? ctx.assetUrl(asset) : '';
     const name = asset?.name || (typeof node.data.name === 'string' ? node.data.name : t('图片资产'));
     return (
       <div className="vs-ic-asset-card">

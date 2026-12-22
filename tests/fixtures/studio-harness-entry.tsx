@@ -2,7 +2,9 @@ import { createRoot } from 'react-dom/client';
 import { Studio } from '../../src/client/Studio.tsx';
 import { StudioController } from '../../src/client/controller.ts';
 import { addShot, createProject } from '../../src/core/index.ts';
+import { isLayoutOnlyProjectDiff, synthesizeCanvasDocument } from '../../src/core/canvas.ts';
 import { setLocale } from '../../src/client/i18n.ts';
+import { defaultCanvasRegistry } from '../../src/client/canvas/registry.ts';
 import type { StudioApi, StudioSnapshot, TaskState, VideoProject } from '../../src/shared/types.ts';
 
 const params=new URLSearchParams(location.search);
@@ -38,14 +40,21 @@ function demoProject():VideoProject{
   project.shots[0]!.referenceIds=['street'];
   project.revision=4;
   project.outputs=[];
+  if(params.get('mediaReceipt')==='1'){
+    const canvas=synthesizeCanvasDocument(project);
+    canvas.nodes.push({id:'receipt-node',type:'ai/image-gen',x:380,y:440,width:280,height:260,data:{prompt:'测试回执',mediaRequest:{version:1,nodeId:'receipt-node',requestId:'receipt-request',input:{projectId:project.id,operation:'text-to-image',prompt:'测试回执'}}}});
+    project.extensions.canvas=canvas;
+  }
   return project;
 }
 
 const origin=location.origin;
 let project=demoProject();
 let previewRevision:number|null=project.revision;
+let previewContentRevision=previewRevision;
 let previzApprovedAt:string|undefined;
 let exchangeTask:TaskState|undefined;
+const receiptTask={id:'receipt-task',projectId:project.id,clientRequestId:'receipt-request',phase:'queued',message:'已找回原任务',observation:'active'};
 function samplePreviz(shotId:string){
   const scope={shotId,documentHash:'a'.repeat(64),documentVersion:2};
   const record={...scope,id:'fixture-previz',projectId:project.id,imageAssetId:'street',mediaHashes:[],
@@ -64,7 +73,7 @@ function snapshot():StudioSnapshot{
   return structuredClone({
     project,root:'/Users/demo/影片/城市漫步',
     task:exchangeTask??(params.get('task')==='running'?{id:'t2',kind:'scenes',status:'running',progress:.46,message:'正在生成镜头 2 / 3 的画面',startedAt:new Date().toISOString()}:{id:'t1',kind:'scenes',status:'complete',progress:1,message:'已完成',startedAt:new Date(Date.now()-60e3).toISOString(),finishedAt:new Date().toISOString()}),
-    previewUrl:origin+'/frame/',previewRevision,assetBaseUrl:origin+'/',audioUrl:null,
+    previewUrl:origin+'/frame/',previewRevision,previewContentRevision,assetBaseUrl:origin+'/',audioUrl:null,
     providers:[{id:'deepseek',name:'DeepSeek',models:[{id:'deepseek-v4-flash',name:'DeepSeek-V4.1-Flash'},{id:'deepseek-v4',name:'DeepSeek-V4.1'}]}],
     environment:{browserPath:'',ffmpegPath:'',ffprobePath:'',browserAvailable:true,ffmpegAvailable:true,ffprobeAvailable:true,blenderAvailable:hasPreviz},
     recent:[],history,
@@ -91,17 +100,24 @@ const api:StudioApi={async call<T>(endpoint:string,payload:any={}):Promise<T>{
       return snapshot() as T;
     }
     case 'reveal':return snapshot() as T;
-    case 'media.list':return {tasks:[]} as T;
+    case 'media.list':return {tasks:params.get('mediaReceipt')==='1'?[receiptTask]:[]} as T;
+    case 'media.get':return receiptTask as T;
     case 'models.list':return {version:1,connections:[],models:[],roles:[]} as T;
     case 'previz.get':return (hasPreviz?samplePreviz(payload.shotId):{scope:null,record:null,rendering:false}) as T;
     case 'previz.approve':{
       previzApprovedAt='2026-11-27T04:00:01Z';
-      project={...project,revision:project.revision+1};previewRevision=project.revision;
+      project={...project,revision:project.revision+1};previewRevision=project.revision;previewContentRevision=previewRevision;
       return samplePreviz(payload.shotId).record as T;
     }
     case 'review.frames':return {revision:project.revision,frames:[0,24,48,72,95].map(frame=>({frame,shotId:project.shotOrder[0],url:`${origin}/thumb/${frame}.svg`}))} as T;
-    case 'save':project={...payload.project,revision:project.revision+1};if(!lagPreview&&!(window as any).harnessLagPreview)previewRevision=project.revision;return snapshot() as T;
-    case 'preview':previewRevision=project.revision;return snapshot() as T;
+    case 'save':{
+      const layoutOnly=isLayoutOnlyProjectDiff(project,payload.project),previous=project.revision;
+      project={...payload.project,revision:previous+1};
+      if(layoutOnly){if(previewRevision===previous)previewRevision=project.revision;}
+      else if(!lagPreview&&!(window as any).harnessLagPreview){previewRevision=project.revision;previewContentRevision=previewRevision;}
+      return snapshot() as T;
+    }
+    case 'preview':previewRevision=project.revision;previewContentRevision=previewRevision;return snapshot() as T;
     case 'undo':case 'redo':case 'export':case 'generate':return snapshot() as T;
     case 'thumbnails':{
       const frames=payload.frames as number[];
@@ -120,6 +136,27 @@ const api:StudioApi={async call<T>(endpoint:string,payload:any={}):Promise<T>{
 const controller=new StudioController(api);
 controller.setScheme(scheme);
 (window as any).harnessController=controller;
+const pluginFixture = window as any;
+pluginFixture.harnessRegisterCanvasPlugin=()=>{
+  pluginFixture.toolActivations=0;pluginFixture.toolCleanups=0;
+  pluginFixture.disposePlugin=defaultCanvasRegistry.registerPack({
+    id:'fixture.tools',name:()=>'Fixture tools',
+    nodes:[{
+      type:'fixture/ports',category:'spatial',title:()=>'Fixture ports',icon:'doc',defaultSize:{width:180,height:130},
+      ports:()=>[
+        {id:'fixture-in',label:'Fixture input',direction:'input',kind:'image'},
+        {id:'fixture-out',label:'Fixture output',direction:'output',kind:'image'},
+      ],
+      renderCard:()=> <span>Fixture ports</span>,
+    }],
+    tools:[{
+      id:'fixture.stamp',label:()=>'Stamp note',icon:'doc',order:20,shortcut:'J',
+      onActivate:()=>{pluginFixture.toolActivations++;return()=>{pluginFixture.toolCleanups++;};},
+      onPointerDown:(ctx,point)=>ctx.spawnNodes([{id:'fixture-stamp',type:'spatial/note',x:point.x,y:point.y,width:200,height:120,data:{text:'Plugin tool'}}]),
+    }],
+    commands:[{id:'fixture.command',label:()=>'Create fixture command note',icon:'doc',group:'edit',run:ctx=>ctx.spawnNodes([{id:'fixture-command',type:'spatial/note',x:180,y:250,width:180,height:100,data:{text:'Plugin command'}}])}],
+  });
+};
 await controller.load();
 if(view==='studio')controller.showStudio();
 document.documentElement.dataset.scheme=scheme;

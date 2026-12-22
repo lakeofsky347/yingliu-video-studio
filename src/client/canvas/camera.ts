@@ -4,6 +4,7 @@ export const MIN_ZOOM = 0.12;
 export const MAX_ZOOM = 2.6;
 
 export function clampZoom(zoom: number): number {
+  if (Number.isNaN(zoom)) return 1;
   return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom));
 }
 
@@ -94,7 +95,7 @@ export function computeFitCamera(
 }
 
 export function computeFocusCamera(
-  node: CanvasNodeRecord,
+  node: Pick<CanvasNodeRecord, 'x' | 'y' | 'width' | 'height'>,
   viewW: number,
   viewH: number,
   currentZoom: number,
@@ -111,7 +112,7 @@ export function computeFocusCamera(
 }
 
 export function easeOutQuint(t: number): number {
-  return 1 - Math.pow(1 - t, 3);
+  return 1 - Math.pow(1 - t, 5);
 }
 
 /**

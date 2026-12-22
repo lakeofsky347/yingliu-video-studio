@@ -7,8 +7,37 @@ import { randomUUID } from 'node:crypto';
 import { build } from 'tsdown';
 import { chromium, type Page } from 'playwright-core';
 import { detectEnvironment } from '../src/host/renderer.ts';
+import { CanvasPluginRegistry } from '../src/client/canvas/registry.ts';
+import { screenToWorld, zoomAtPoint } from '../src/client/canvas/camera.ts';
 
 const env = detectEnvironment();
+
+test('registry unregister restores underlying registrations and ignores obsolete pack disposers', () => {
+  const registry = new CanvasPluginRegistry();
+  const first = { id: 'tool', label: () => 'first', icon: 'cursor', order: 1 };
+  const replacement = { ...first, label: () => 'replacement' };
+  const disposeFirst = registry.registerPack({ id: 'pack', name: () => 'pack', tools: [first] });
+  const disposeReplacement = registry.registerPack({ id: 'pack', name: () => 'pack', tools: [replacement] });
+  disposeFirst();
+  assert.deepEqual(registry.listTools(), [replacement]);
+  const override = registry.registerTool(first);
+  assert.deepEqual(registry.listTools(), [first]);
+  override();
+  assert.deepEqual(registry.listTools(), [replacement]);
+  disposeReplacement();
+  assert.deepEqual(registry.listTools(), []);
+});
+
+test('cursor anchored zoom preserves the world coordinate at both zoom limits', () => {
+  const camera = { x: -313, y: 126, zoom: 0.8 };
+  const anchor = { x: 253, y: 148 };
+  const before = screenToWorld(anchor.x, anchor.y, camera);
+  for (const zoom of [0.001, 20]) {
+    const after = screenToWorld(anchor.x, anchor.y, zoomAtPoint(camera, zoom, anchor.x, anchor.y));
+    assert.ok(Math.abs(after.x - before.x) < 1e-8);
+    assert.ok(Math.abs(after.y - before.y) < 1e-8);
+  }
+});
 const framePage = `<!doctype html><meta charset="utf-8"><body style="margin:0;background:#123"><script>
 addEventListener('message',e=>{if(e.data&&e.data.type==='video-studio/render')parent.postMessage({type:'video-studio/frame',frame:e.data.frame,sceneId:'s'},'*');});
 parent.postMessage({type:'video-studio/ready'},'*');</script>`;
@@ -158,5 +187,140 @@ test('AI image node requires explicit upload consent or model config and never b
     await page.waitForTimeout(250);
     const mediaGenerates = await page.evaluate(() => (window as any).harnessCalls.filter((c: any) => c.endpoint === 'media.generate' || c.endpoint === 'media.authorize-upload').length);
     assert.equal(mediaGenerates, 0, 'unconfigured or unconfirmed AI node never calls media.generate or authorize-upload');
+  });
+});
+
+test('wire dragged from a reference input keeps the input role', { skip: !env.browserAvailable, timeout: 90_000 }, async () => {
+  await studio('scheme=dark&stageMode=canvas', async page => {
+    await page.getByRole('button', { name: '添加节点', exact: true }).click();
+    await page.locator('.vs-ic-popover').getByRole('button', { name: /AI 生图/ }).click();
+    const input = page.locator('[data-ic-type="ai/image-gen"] [data-ic-port="ref-in"]');
+    const output = page.locator('[data-ic-node-id="street"] [data-ic-port="image-out"]');
+    await input.waitFor(); await output.waitFor();
+    const source = (await input.boundingBox())!, target = (await output.boundingBox())!;
+    await input.dispatchEvent('pointerdown', { pointerId: 61, pointerType: 'mouse', button: 0, clientX: source.x + source.width / 2, clientY: source.y + source.height / 2 });
+    await page.evaluate(({x, y}) => window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 61, pointerType: 'mouse', button: 0, clientX: x, clientY: y })), { x: target.x + target.width / 2, y: target.y + target.height / 2 });
+    await page.waitForFunction(() => (window as any).harnessController.getSnapshot().snapshot.project.extensions.canvas.edges.some((edge: any) => edge.fromNode === 'street' && edge.toPort === 'ref-in' && edge.role === 'reference'));
+  });
+});
+
+test('hand tool pans from a node and pointer cancellation discards node drag drafts', { skip: !env.browserAvailable, timeout: 90_000 }, async () => {
+  await studio('scheme=light&stageMode=canvas', async page => {
+    await page.getByRole('button', { name: '添加节点', exact: true }).click();
+    await page.locator('.vs-ic-popover').getByRole('button', { name: /便签/ }).click();
+    const node = page.locator('.vs-ic-node', { has: page.locator('.vs-ic-note') }).first();
+    await node.waitFor();
+    const world = page.locator('.vs-ic-world');
+    const initialCamera = await world.evaluate(el => (el as HTMLElement).style.transform);
+    const initialPosition = await node.evaluate(el => [(el as HTMLElement).style.left, (el as HTMLElement).style.top]);
+    await page.getByRole('button', { name: '抓手工具' }).click();
+    let box = (await node.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + 7);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 70, box.y + 47, { steps: 3 });
+    await page.mouse.up();
+    assert.notEqual(await world.evaluate(el => (el as HTMLElement).style.transform), initialCamera);
+    assert.deepEqual(await node.evaluate(el => [(el as HTMLElement).style.left, (el as HTMLElement).style.top]), initialPosition);
+
+    await page.getByRole('button', { name: '选择工具' }).click();
+    box = (await node.boundingBox())!;
+    await page.evaluate(() => window.addEventListener('pointerdown', event => { (window as any).dragPointer = event.pointerId; }, { once: true, capture: true }));
+    await page.mouse.move(box.x + box.width / 2, box.y + 7);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 80, box.y + 55, { steps: 3 });
+    assert.notDeepEqual(await node.evaluate(el => [(el as HTMLElement).style.left, (el as HTMLElement).style.top]), initialPosition);
+    await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: (window as any).dragPointer })));
+    await page.mouse.up();
+    await page.waitForFunction(position => {
+      const el = document.querySelector<HTMLElement>('.vs-ic-node:has(.vs-ic-note)');
+      return el?.style.left === position[0] && el?.style.top === position[1];
+    }, initialPosition);
+  });
+});
+
+test('two touch pointers zoom around their shared canvas midpoint', { skip: !env.browserAvailable, timeout: 90_000 }, async () => {
+  await studio('scheme=light&stageMode=canvas', async page => {
+    const canvas = page.locator('.vs-ic-shell > canvas');
+    await canvas.waitFor();
+    const before = await page.locator('.vs-ic-world').evaluate(el => {
+      const m = new DOMMatrix(getComputedStyle(el).transform);
+      return { x: m.e, y: m.f, zoom: m.a };
+    });
+    const box = (await canvas.boundingBox())!;
+    const cx = box.x + box.width / 2;
+    const cy = box.y + box.height / 2;
+    await canvas.dispatchEvent('pointerdown', { pointerId: 31, pointerType: 'touch', button: 0, clientX: cx - 40, clientY: cy, isPrimary: true });
+    await canvas.dispatchEvent('pointerdown', { pointerId: 32, pointerType: 'touch', button: 0, clientX: cx + 40, clientY: cy });
+    await page.evaluate(({ cx, cy }) => {
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 31, pointerType: 'touch', clientX: cx - 60, clientY: cy }));
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 32, pointerType: 'touch', clientX: cx + 60, clientY: cy }));
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 31, pointerType: 'touch' }));
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 32, pointerType: 'touch' }));
+    }, { cx, cy });
+    const after = await page.locator('.vs-ic-world').evaluate(el => {
+      const m = new DOMMatrix(getComputedStyle(el).transform);
+      return { x: m.e, y: m.f, zoom: m.a };
+    });
+    assert.ok(after.zoom > before.zoom);
+    const anchorX = box.width / 2;
+    const anchorY = box.height / 2;
+    assert.ok(Math.abs((anchorX - before.x) / before.zoom - (anchorX - after.x) / after.zoom) < 0.01);
+    assert.ok(Math.abs((anchorY - before.y) / before.zoom - (anchorY - after.y) / after.zoom) < 0.01);
+  });
+});
+
+test('panning an edited frame out of view retains its pending title', { skip: !env.browserAvailable, timeout: 90_000 }, async () => {
+  await studio('stageMode=canvas', async page => {
+    const shell = page.locator('.vs-ic-shell');
+    await page.getByRole('button', { name: '分组框', exact: true }).click();
+    const { x, y } = (await shell.boundingBox())!;
+    await shell.dispatchEvent('pointerdown', { button: 0, pointerId: 51, pointerType: 'mouse', clientX: x + 250, clientY: y + 150 });
+    const input = page.locator('.vs-ic-frame input');
+    await input.fill('保留草稿标题');
+    const world = page.locator('.vs-ic-world');
+    const transform = (await world.getAttribute('style'))!;
+    await shell.dispatchEvent('wheel', { deltaX: 6000 });
+    await page.waitForFunction(original => document.querySelector('.vs-ic-world')?.getAttribute('style') !== original, transform);
+    await shell.dispatchEvent('wheel', { deltaX: -6000 });
+    await input.press('Enter');
+    await page.waitForFunction(() => (window as any).harnessController.getSnapshot().snapshot.project.extensions.canvas.frames.some((frame: any) => frame.title === '保留草稿标题'));
+  });
+});
+
+test('unregistering a plugin invalidates its ports during wire gestures and quick add', { skip: !env.browserAvailable, timeout: 90_000 }, async () => {
+  await studio('stageMode=canvas', async page => {
+    const register = () => page.evaluate(() => (window as any).harnessRegisterCanvasPlugin());
+    const unregister = () => page.evaluate(() => (window as any).disposePlugin());
+    const drop = (pointerId: number, x: number, y: number) => page.evaluate(point => {
+      window.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerType: 'mouse', ...point }));
+    }, { pointerId, clientX: x, clientY: y });
+    const edges = () => page.evaluate(() => (window as any).harnessController.getSnapshot().snapshot.project.extensions.canvas.edges);
+    const shell = page.locator('.vs-ic-shell');
+    const menu = page.locator('.vs-ic-popover');
+    await register();
+    await page.getByRole('button', { name: '添加节点', exact: true }).click();
+    await menu.getByRole('button', { name: 'Fixture ports' }).click();
+    const input = page.locator('[data-ic-port=fixture-in]');
+    const output = page.locator('[data-ic-port=fixture-out]');
+    const imageOutput = page.locator('[data-ic-node-id=street] [data-ic-port=image-out]');
+    const target = (await input.boundingBox())!;
+    const start = (await imageOutput.boundingBox())!;
+    await imageOutput.dispatchEvent('pointerdown', { button: 0, pointerId: 52, pointerType: 'mouse', clientX: start.x + start.width / 2, clientY: start.y + start.height / 2 });
+    await unregister();
+    await input.waitFor({ state: 'detached' });
+    await drop(52, target.x + target.width / 2, target.y + target.height / 2);
+    assert.ok(!(await edges()).some((edge: any) => edge.toPort === 'fixture-in'));
+
+    await register();
+    const source = (await output.boundingBox())!;
+    const { x, y, width } = (await shell.boundingBox())!;
+    await output.dispatchEvent('pointerdown', { button: 0, pointerId: 53, pointerType: 'mouse', clientX: source.x + source.width / 2, clientY: source.y + source.height / 2 });
+    await drop(53, x + width - 50, y + 100);
+    const quickAddItem = menu.getByRole('button', { name: /AI 生图/ });
+    await quickAddItem.waitFor();
+    await unregister();
+    await quickAddItem.waitFor({ state: 'detached' });
+    await menu.locator('input').press('Enter');
+    assert.ok(!(await edges()).some((edge: any) => edge.fromPort === 'fixture-out'));
   });
 });

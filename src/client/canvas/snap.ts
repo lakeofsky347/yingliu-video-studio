@@ -13,74 +13,76 @@ export interface SnapResult {
   guides: AlignmentGuide[];
 }
 
-/**
- * Compute smart alignment snap deltas & hairlines against sibling nodes
- * (left / center / right on X; top / middle / bottom on Y).
- */
+interface SnapAnchor { pos: number; node: CanvasNodeRecord; order: number }
+
+function sortedAnchors(nodes: readonly CanvasNodeRecord[], axis: 'x' | 'y'): SnapAnchor[] {
+  const anchors = nodes.flatMap((node, index) => {
+    const start = axis === 'x' ? node.x : node.y;
+    const length = axis === 'x' ? node.width : node.height;
+    return [start, start + length / 2, start + length].map((pos, i) => ({ pos, node, order: index * 3 + i }));
+  });
+  anchors.sort((a, b) => a.pos - b.pos || a.order - b.order);
+  // Equal positions are equivalent; retain the original first target for guide extents.
+  return anchors.filter((anchor, i) => i === 0 || anchor.pos !== anchors[i - 1]!.pos);
+}
+
+function closestAnchor(anchors: readonly SnapAnchor[], positions: readonly number[], threshold: number) {
+  let best: { anchor: SnapAnchor; diff: number; movingOrder: number } | null = null;
+  for (const [movingOrder, pos] of positions.entries()) {
+    let lo = 0, hi = anchors.length;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (anchors[mid]!.pos < pos) lo = mid + 1;
+      else hi = mid;
+    }
+    for (const anchor of [anchors[lo - 1], anchors[lo]]) {
+      if (!anchor) continue;
+      const diff = anchor.pos - pos;
+      if (Math.abs(diff) > threshold) continue;
+      const winsTie = best && (Math.floor(anchor.order / 3) < Math.floor(best.anchor.order / 3) ||
+        (Math.floor(anchor.order / 3) === Math.floor(best.anchor.order / 3) && (movingOrder < best.movingOrder ||
+          (movingOrder === best.movingOrder && anchor.order < best.anchor.order))));
+      if (!best || Math.abs(diff) < Math.abs(best.diff) || (Math.abs(diff) === Math.abs(best.diff) && winsTie)) {
+        best = { anchor, diff, movingOrder };
+      }
+    }
+  }
+  return best;
+}
+
+/** Prepare immutable alignment anchors once at the start of a drag gesture. */
+export function prepareAlignmentSnap(movingIds: ReadonlySet<string>, nodes: readonly CanvasNodeRecord[]) {
+  const moving = nodes.filter(n => movingIds.has(n.id));
+  if (!moving.length) return (delta: { dx: number; dy: number }, _zoom: number): SnapResult => ({ ...delta, guides: [] });
+  const targets = nodes.filter(n => !movingIds.has(n.id));
+  const xs = sortedAnchors(targets, 'x');
+  const ys = sortedAnchors(targets, 'y');
+  const origin = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+  for (const node of moving) {
+    origin.left = Math.min(origin.left, node.x);
+    origin.top = Math.min(origin.top, node.y);
+    origin.right = Math.max(origin.right, node.x + node.width);
+    origin.bottom = Math.max(origin.bottom, node.y + node.height);
+  }
+  return (delta: { dx: number; dy: number }, zoom: number): SnapResult => {
+    const threshold = Math.max(4, 7 / Math.max(0.2, zoom));
+    const box = { left: origin.left + delta.dx, right: origin.right + delta.dx, top: origin.top + delta.dy, bottom: origin.bottom + delta.dy };
+    const x = closestAnchor(xs, [box.left, (box.left + box.right) / 2, box.right], threshold);
+    const y = closestAnchor(ys, [box.top, (box.top + box.bottom) / 2, box.bottom], threshold);
+    const guides: AlignmentGuide[] = [];
+    if (x) guides.push({ axis: 'x', pos: x.anchor.pos, start: Math.min(box.top, x.anchor.node.y) - 20, end: Math.max(box.bottom, x.anchor.node.y + x.anchor.node.height) + 20 });
+    if (y) guides.push({ axis: 'y', pos: y.anchor.pos, start: Math.min(box.left, y.anchor.node.x) - 20, end: Math.max(box.right, y.anchor.node.x + y.anchor.node.width) + 20 });
+    return { dx: delta.dx + (x?.diff ?? 0), dy: delta.dy + (y?.diff ?? 0), guides };
+  };
+}
+
 export function computeAlignmentSnap(
   movingIds: ReadonlySet<string>,
   proposedDelta: { dx: number; dy: number },
   nodes: readonly CanvasNodeRecord[],
   zoom: number,
 ): SnapResult {
-  const moving = nodes.filter(n => movingIds.has(n.id));
-  if (!moving.length) return { dx: proposedDelta.dx, dy: proposedDelta.dy, guides: [] };
-
-  const threshold = Math.max(4, 7 / Math.max(0.2, zoom));
-  const box = {
-    left: Math.min(...moving.map(n => n.x)) + proposedDelta.dx,
-    top: Math.min(...moving.map(n => n.y)) + proposedDelta.dy,
-    right: Math.max(...moving.map(n => n.x + n.width)) + proposedDelta.dx,
-    bottom: Math.max(...moving.map(n => n.y + n.height)) + proposedDelta.dy,
-  };
-  const mx = [box.left, (box.left + box.right) / 2, box.right];
-  const my = [box.top, (box.top + box.bottom) / 2, box.bottom];
-
-  let bestX: { diff: number; pos: number; start: number; end: number } | null = null;
-  let bestY: { diff: number; pos: number; start: number; end: number } | null = null;
-
-  for (const target of nodes) {
-    if (movingIds.has(target.id)) continue;
-    const tx = [target.x, target.x + target.width / 2, target.x + target.width];
-    const ty = [target.y, target.y + target.height / 2, target.y + target.height];
-
-    for (const a of mx) {
-      for (const b of tx) {
-        const diff = b - a;
-        if (Math.abs(diff) <= threshold && (!bestX || Math.abs(diff) < Math.abs(bestX.diff))) {
-          bestX = {
-            diff,
-            pos: b,
-            start: Math.min(box.top, target.y) - 20,
-            end: Math.max(box.bottom, target.y + target.height) + 20,
-          };
-        }
-      }
-    }
-    for (const a of my) {
-      for (const b of ty) {
-        const diff = b - a;
-        if (Math.abs(diff) <= threshold && (!bestY || Math.abs(diff) < Math.abs(bestY.diff))) {
-          bestY = {
-            diff,
-            pos: b,
-            start: Math.min(box.left, target.x) - 20,
-            end: Math.max(box.right, target.x + target.width) + 20,
-          };
-        }
-      }
-    }
-  }
-
-  const guides: AlignmentGuide[] = [];
-  if (bestX) guides.push({ axis: 'x', pos: bestX.pos, start: bestX.start, end: bestX.end });
-  if (bestY) guides.push({ axis: 'y', pos: bestY.pos, start: bestY.start, end: bestY.end });
-
-  return {
-    dx: proposedDelta.dx + (bestX?.diff ?? 0),
-    dy: proposedDelta.dy + (bestY?.diff ?? 0),
-    guides,
-  };
+  return prepareAlignmentSnap(movingIds, nodes)(proposedDelta, zoom);
 }
 
 export function alignNodes(
@@ -88,7 +90,7 @@ export function alignNodes(
   selectedIds: ReadonlySet<string>,
   mode: 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom' | 'distribute-h' | 'distribute-v',
 ): Record<string, { x: number; y: number }> {
-  const chosen = nodes.filter(n => selectedIds.has(n.id));
+  const chosen = nodes.filter(n => selectedIds.has(n.id) && !n.locked);
   const result: Record<string, { x: number; y: number }> = {};
   if (chosen.length < 2) return result;
 
@@ -151,27 +153,29 @@ export function autoArrangeCanvas(
   // Column 0: assets stacked vertically
   let assetY = 80;
   for (const node of assets) {
-    if (node.frameId) continue;
+    if (node.frameId || node.locked) continue;
     node.x = 40;
     node.y = assetY;
     assetY += node.height + 28;
   }
 
   // Row 0: sequence shots left-to-right
+  const shotsById = new Map(shots.map(shot => [shot.id, shot]));
+  const orderSet = new Set(shotOrder);
   const orderedShots = [
-    ...shotOrder.map(id => shots.find(s => s.id === id)).filter((s): s is CanvasNodeRecord => Boolean(s)),
-    ...shots.filter(s => !shotOrder.includes(s.id)),
+    ...shotOrder.map(id => shotsById.get(id)).filter((s): s is CanvasNodeRecord => Boolean(s)),
+    ...shots.filter(s => !orderSet.has(s.id)),
   ];
   let shotX = 360;
   const shotY = 120;
   for (const node of orderedShots) {
-    if (!node.frameId) {
+    if (!node.frameId && !node.locked) {
       node.x = shotX;
       node.y = shotY;
     }
     shotX += node.width + 48;
   }
-  if (film && !film.frameId) {
+  if (film && !film.frameId && !film.locked) {
     film.x = shotX;
     film.y = shotY;
   }
@@ -181,6 +185,7 @@ export function autoArrangeCanvas(
   let extraY = Math.max(440, assetY + 32);
   let rowMaxH = 0;
   for (const node of extras) {
+    if (node.locked) continue;
     node.x = extraX;
     node.y = extraY;
     extraX += node.width + 40;

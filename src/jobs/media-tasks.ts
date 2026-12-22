@@ -54,7 +54,7 @@ export class MediaTaskService {
   private public(task:MediaTask):MediaTask {const copy=structuredClone(task);copy.connection.credentialRef='';delete copy.artifacts;return copy;}
   private async persist(task:MediaTask):Promise<void>{task.updatedAt=new Date().toISOString();const copy=structuredClone(task);const work=this.journal.then(async()=>{const destination=join(this.directory,copy.id+'.json'),temporary=destination+'.tmp-'+randomUUID();try{const handle=await open(temporary,'wx',0o600);try{await handle.writeFile(JSON.stringify(copy,null,2)+'\n');await handle.sync();}finally{await handle.close();}await rename(temporary,destination);try{const directory=await open(this.directory,'r');try{await directory.sync();}finally{await directory.close();}}catch(error){if(!['EINVAL','ENOTSUP','EISDIR','EPERM'].includes((error as NodeJS.ErrnoException).code??''))throw error;}}finally{await rm(temporary,{force:true});}});this.journal=work.catch(()=>{});await work;this.options.onChange?.(this.public(task));}
   private async required(id:string){await this.initialize();if(!safeId.test(id))throw new Error('媒体任务 ID 无效');const task=this.tasks.get(id);if(!task)throw new Error('媒体任务不存在');return task;}
-  async list(projectId?:string):Promise<MediaTask[]>{await this.initialize();return [...this.tasks.values()].filter(task=>!projectId||task.projectId===projectId).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)).map(task=>this.public(task));}
+  async list(projectId?:string,clientRequestId?:string):Promise<MediaTask[]>{await this.initialize();return [...this.tasks.values()].filter(task=>(!projectId||task.projectId===projectId)&&(!clientRequestId||task.clientRequestId===clientRequestId)).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)).map(task=>this.public(task));}
   async get(taskId:string):Promise<MediaTask>{return this.public(await this.required(taskId));}
   async hasUnfinished(connectionId:string,modelId?:string):Promise<boolean>{await this.initialize();return [...this.tasks.values()].some(task=>task.connection.id===connectionId&&(!modelId||task.model.id===modelId)&&!terminal.has(task.phase));}
   private submit<T>(work:()=>Promise<T>):Promise<T>{
@@ -63,6 +63,13 @@ export class MediaTaskService {
   generate(input:MediaRequest):Promise<MediaTask>{const captured=structuredClone(input);return this.submit(async()=>{
     const task=await this.prepareTask(captured);await this.registerTask(task,captured.uploadConsentId);this.schedule();return this.public(task);
   });}
+  discardUnsubmittedRequest<T>(projectId:string,requestId:string,discard:()=>Promise<T>):Promise<T>{
+    return this.submit(async()=>{
+      await this.initialize();
+      if([...this.tasks.values()].some(task=>task.projectId===projectId&&task.clientRequestId===requestId))throw new Error('生成请求已受理，请打开生成任务查看');
+      return discard();
+    });
+  }
   generateBatch(batchId:string,items:MediaRequest[]):Promise<MediaTask[]>{
     const captured=structuredClone(items);
     return this.submit(async()=>{
@@ -91,8 +98,8 @@ export class MediaTaskService {
   }
   private async registerTask(task:MediaTask,uploadConsentId?:string){
     if(this.tasks.has(task.id))return;
+    await this.persist(task);
     this.tasks.set(task.id,task);
-    try{await this.persist(task);}catch(error){this.tasks.delete(task.id);throw error;}
     if(uploadConsentId)this.uploadConsents.delete(uploadConsentId);
   }
   private consentFingerprint(task:MediaTask):string{
