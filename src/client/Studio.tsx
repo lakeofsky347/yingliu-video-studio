@@ -63,22 +63,55 @@ const store = {
   },
 };
 
+const uiStyleKey = 'vs-ui-style';
+let localUiStyle: UiStyle | undefined;
+const defaultUiStyle = (): UiStyle => 'modern';
+const getUiStyle = (): UiStyle => localUiStyle ?? (store.get<string>(uiStyleKey, 'modern') === 'classic' ? 'classic' : 'modern');
+function subscribeUiStyle(listener: () => void) {
+  const storageChanged = (event: StorageEvent) => {
+    if (event.key !== uiStyleKey && event.key !== null) return;
+    localUiStyle = undefined;
+    listener();
+  };
+  window.addEventListener('video-studio:ui-style', listener);
+  window.addEventListener('storage', storageChanged);
+  return () => {
+    window.removeEventListener('video-studio:ui-style', listener);
+    window.removeEventListener('storage', storageChanged);
+  };
+}
+function setUiStyle(next: UiStyle) {
+  localUiStyle = next;
+  store.set(uiStyleKey, next);
+  window.dispatchEvent(new Event('video-studio:ui-style'));
+}
+function toggleUiStyle() {
+  setUiStyle(getUiStyle() === 'modern' ? 'classic' : 'modern');
+}
+
 /** Layout follows the studio's own width, so the DSH right sidebar gets the compact layout even in a wide window. */
-function useLayout(ref: RefObject<HTMLElement>): StageLayout {
-  const [layout, setLayout] = useState<StageLayout>('wide');
+function useLayout(ref: RefObject<HTMLElement>) {
+  const [viewport, setViewport] = useState<{layout: StageLayout; roomForFloatingPanes: boolean}>({layout: 'wide', roomForFloatingPanes: false});
   useLayoutEffect(() => {
     const element = ref.current;
-    if (!element || typeof ResizeObserver === 'undefined') return;
+    if (!element) return;
     const measure = () => {
-      const width = element.getBoundingClientRect().width;
-      setLayout(width < 780 ? 'narrow' : width < 1180 ? 'medium' : 'wide');
+      const {width,height} = element.getBoundingClientRect();
+      if (!width || !height) return;
+      const layout = width < 780 ? 'narrow' : width < 1180 ? 'medium' : 'wide';
+      const roomForFloatingPanes = width >= 1280 && height >= 680;
+      setViewport(previous => previous.layout === layout && previous.roomForFloatingPanes === roomForFloatingPanes ? previous : {layout,roomForFloatingPanes});
     };
     measure();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize',measure);
+      return () => window.removeEventListener('resize',measure);
+    }
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
   }, [ref]);
-  return layout;
+  return viewport;
 }
 
 export function Studio(props: StudioProps) {
@@ -108,7 +141,7 @@ function StudioContent({ controller, currentSessionId, onOpenSession, sessions =
   const autoPreviewedRef = useRef('');
   const handledFocus = useRef(0);
   const [playhead] = useState(createPlayhead);
-  const layout = useLayout(studioRef);
+  const {layout,roomForFloatingPanes} = useLayout(studioRef);
   const [preferredStageMode, setStageModeState] = useState<StageMode>(() => {
     const mode = store.get<StageMode>('vs-stage-mode', 'monitor');
     return mode === 'canvas' || mode === 'split' ? mode : 'monitor';
@@ -116,14 +149,7 @@ function StudioContent({ controller, currentSessionId, onOpenSession, sessions =
   const stageMode = layout === 'narrow' && preferredStageMode === 'split' ? 'canvas' : preferredStageMode;
   const [activeTool, setActiveTool] = useState<CanvasToolId>('select');
   const [immersiveCanvas, setImmersiveCanvas] = useState(false);
-  const [uiStyle, setUiStyleState] = useState<UiStyle>(() => {
-    const saved = store.get<UiStyle>('vs-ui-style', 'modern');
-    return saved === 'classic' ? 'classic' : 'modern';
-  });
-  const setUiStyle = (next: UiStyle) => {
-    setUiStyleState(next);
-    store.set('vs-ui-style', next);
-  };
+  const uiStyle = useSyncExternalStore(subscribeUiStyle, getUiStyle, defaultUiStyle);
   const [shotThumbs, setShotThumbs] = useState<Record<string, string>>({});
   const shotThumbCache = useRef<{ key: string; urls: Record<string, string> }>({ key: '', urls: {} });
   const [panel, setPanel] = useState<PanelTab>(() => store.get<PanelTab>('vs-drawer-tab', 'audio'));
@@ -422,7 +448,7 @@ function StudioContent({ controller, currentSessionId, onOpenSession, sessions =
     { id: 'media', label: t('媒体模型'), icon: 'spark', separatorBefore: true, onSelect: () => openPanel('media') },
     { id: 'previz', label: t('Blender 白模预演'), icon: 'camera', onSelect: () => openPanel('previz') },
     { id: 'environment', label: t('运行环境'), icon: 'settings', onSelect: () => openPanel('environment') },
-    { id: 'ui-style', label: uiStyle === 'modern' ? t('切换经典界面') : t('切换现代界面'), icon: 'layers', onSelect: () => setUiStyle(uiStyle === 'modern' ? 'classic' : 'modern') },
+    { id: 'ui-style', label: uiStyle === 'modern' ? t('切换经典界面') : t('切换现代界面'), icon: 'layers', onSelect: toggleUiStyle },
     { id: 'keys', label: t('快捷键'), icon: 'keyboard', hint: '?', onSelect: () => setKeysOpen(true) },
     { id: 'new', label: t('新建影片'), icon: 'plus', separatorBefore: true, disabled: busy, onSelect: () => setNewOpen(true) },
     { id: 'home', label: t('影片首页'), icon: 'grid', onSelect: () => void controller.showProjects() },
@@ -444,6 +470,7 @@ function StudioContent({ controller, currentSessionId, onOpenSession, sessions =
   const lockReason = generating ? t('正在生成，完成后可以继续编辑') : t('正在处理，请稍候…');
   const effectiveDrawerOpen = drawerOpen || (layout === 'narrow' && pane === 'panels');
   const isImmersive = canvasVisible && immersiveCanvas;
+  const floatingPanes = uiStyle === 'modern' && roomForFloatingPanes && (isImmersive || !effectiveDrawerOpen);
 
   return (
     <main
@@ -452,6 +479,7 @@ function StudioContent({ controller, currentSessionId, onOpenSession, sessions =
       data-scheme={state.scheme}
       data-layout={layout}
       data-ui-style={uiStyle}
+      data-floating-panes={floatingPanes ? 'true' : undefined}
       data-immersive={isImmersive ? 'true' : undefined}
       lang={getLocale() === 'en' ? 'en' : 'zh-CN'}
     >
@@ -586,7 +614,8 @@ function StudioContent({ controller, currentSessionId, onOpenSession, sessions =
               immersive={isImmersive}
               onToggleImmersive={() => setImmersiveCanvas(v => !v)}
               uiStyle={uiStyle}
-              onToggleUiStyle={() => setUiStyle(uiStyle === 'modern' ? 'classic' : 'modern')}
+              floatingPanes={floatingPanes}
+              onToggleUiStyle={toggleUiStyle}
               onCanvasChange={onCanvasChange}
               onGraphRemoved={onGraphRemoved}
               onImportFiles={files => void importFiles(files)}

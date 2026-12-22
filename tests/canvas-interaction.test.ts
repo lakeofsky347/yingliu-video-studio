@@ -337,3 +337,77 @@ test('switches between modern and classic UI styles and persists preference', { 
     assert.equal(await page.evaluate(() => localStorage.getItem('vs-ui-style')), '"modern"');
   });
 });
+
+test('each style opens an unobstructed canvas, restores its camera and highlights the same selected shot', { skip: !env.browserAvailable, timeout: 90_000 }, async () => {
+  await studio('scheme=dark&stageMode=canvas&uiStyle=classic', async page => {
+    await page.emulateMedia({reducedMotion:'reduce'});
+    const world=page.locator('.vs-ic-world');
+    const reachable=()=>page.evaluate(()=>{
+      const nodes=[...document.querySelectorAll('.vs-ic-node')];
+      return nodes.length>=7&&nodes.every(node=>{
+        const {left,top,width,height}=node.getBoundingClientRect();
+        return document.elementFromPoint(left+width/2,top+height/2)?.closest('.vs-ic-node')===node;
+      });
+    });
+    await page.getByRole('button',{name:'全图概览',exact:true}).click();
+    assert.equal(await reachable(),true);
+    const classic=await world.evaluate(el=>new DOMMatrix(getComputedStyle(el).transform).toJSON());
+    const selected=page.locator('[data-ic-type="storyboard/shot"]').first();
+    await selected.click();
+    const id=await selected.getAttribute('data-ic-node-id');
+    await page.locator('.vs-style-chip').click();
+    await page.locator('.vs-studio[data-ui-style="modern"][data-floating-panes="true"]').waitFor();
+    await page.waitForFunction(()=>{
+      const nodes=[...document.querySelectorAll('.vs-ic-node')];
+      return nodes.length>=7&&nodes.every(node=>{
+        const r=node.getBoundingClientRect();
+        return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('.vs-ic-node')===node;
+      });
+    });
+    assert.equal(await page.locator('.vs-ic-node.is-selected').getAttribute('data-ic-node-id'),id);
+    const colors=await page.locator('.vs-ic-node').evaluateAll(nodes=>nodes.map(node=>({selected:node.classList.contains('is-selected'),border:getComputedStyle(node).borderTopColor})));
+    assert.notEqual(colors.find(x=>x.selected)?.border,colors.find(x=>!x.selected)?.border);
+    await page.locator('.vs-style-chip').click();
+    await page.locator('.vs-studio[data-ui-style="classic"]').waitFor();
+    await page.waitForFunction(wanted=>{
+      const node=document.querySelector('.vs-ic-world');
+      if(!node)return false;
+      const actual=new DOMMatrix(getComputedStyle(node).transform);
+      return Math.abs(actual.e-wanted.e)<1&&Math.abs(actual.f-wanted.f)<1&&Math.abs(actual.a-wanted.a)<0.002;
+    },classic);
+    assert.equal(await reachable(),true);
+  });
+});
+
+test('modern canvas ambient painting stops in the monitor, in classic style and with reduced motion', { skip: !env.browserAvailable, timeout: 90_000 }, async () => {
+  await studio('scheme=dark&stageMode=canvas', async page => {
+    await page.locator('.vs-graph-shell > canvas').evaluate((canvas: HTMLCanvasElement) => {
+      const context=canvas.getContext('2d')!;
+      const fill=context.fillRect.bind(context);
+      (window as any).ambientPaints=0;
+      context.fillRect=(x,y,w,h)=>{
+        if(w>300&&h>150)(window as any).ambientPaints++;
+        fill(x,y,w,h);
+      };
+    });
+    const settles=async()=>{
+      const counts=await page.evaluate(async()=>{
+        await new Promise(resolve=>setTimeout(resolve,160));
+        const before=(window as any).ambientPaints;
+        await new Promise(resolve=>setTimeout(resolve,240));
+        return [before,(window as any).ambientPaints];
+      });
+      assert.equal(counts[0],counts[1]);
+    };
+    await page.waitForFunction(()=>(window as any).ambientPaints>=6);
+    await page.getByRole('radio',{name:'监视器',exact:true}).click();
+    await settles();
+    await page.getByRole('radio',{name:'分镜画布',exact:true}).click();
+    await page.locator('.vs-style-chip').click();
+    await page.locator('.vs-studio[data-ui-style="classic"]').waitFor();
+    await settles();
+    await page.locator('.vs-style-chip').click();
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await settles();
+  });
+});

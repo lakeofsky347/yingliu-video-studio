@@ -2246,6 +2246,7 @@
 .vs-studio[data-layout=narrow] .vs-drawer-resize,
 .vs-studio[data-layout=narrow] .vs-drawer-toggle { display: none; }
 .vs-studio[data-layout=narrow] .vs-stage-toolbar { flex-wrap: wrap; padding: 6px 8px; row-gap: 6px; }
+.vs-studio[data-layout=narrow] .vs-stage-right { max-width: 100%; flex-wrap: wrap; }
 .vs-studio[data-layout=narrow] .vs-stage-modes span,
 .vs-studio[data-layout=narrow] .vs-word-trigger > span,
 .vs-studio[data-layout=narrow] .vs-word-trigger kbd,
@@ -2263,7 +2264,7 @@
 .vs-studio[data-layout=narrow] .vs-project-grid { grid-template-columns: minmax(0, 1fr); }
 .vs-studio[data-layout=narrow] .vs-library-tools input { width: 100%; flex: 1 1 100%; }
 .vs-studio[data-layout=narrow] .vs-topbar .vs-brand-home small,
-.vs-studio[data-layout=narrow] .vs-top-actions button > span { display: none; }
+.vs-studio[data-layout=narrow] .vs-top-actions > button > span { display: none; }
 .vs-studio[data-layout=narrow] .vs-choice-cards,
 .vs-studio[data-layout=narrow] .vs-field-pair { grid-template-columns: 1fr; }
 @media (max-width: 640px) { .vs-choice-cards, .vs-create-modal .vs-field-pair { grid-template-columns: 1fr; } }
@@ -3098,6 +3099,7 @@
   animation: vs-pop-in 130ms var(--vs-ease-out);
 }
 .vs-ic-popover input {
+  flex-shrink: 0;
   width: 100%;
   height: 30px;
   padding: 0 10px;
@@ -3108,6 +3110,7 @@
   font-size: var(--vs-fs-sm);
 }
 .vs-ic-popover-list {
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -3132,7 +3135,7 @@
   .vs-studio .vs-ic-popover-list button:hover:not(:disabled) { background: var(--vs-hover-bg); }
 }
 .vs-ic-empty { margin: 12px 0; text-align: center; font-size: var(--vs-fs-xs); color: var(--vs-text-3); }
-.vs-ic-ctx { position: absolute; z-index: 12; }
+.vs-ic-ctx { position: absolute; z-index: 12; overflow-y: auto; }
 .vs-ic-swatch-row { display: flex; align-items: center; gap: 6px; padding: 6px 10px; }
 .vs-ic-color-dot {
   width: 14px;
@@ -3997,11 +4000,20 @@
 /* Cinema-bleed shot cards & sculpted optical glass nodes */
 .vs-studio[data-ui-style="modern"] .vs-ic-node {
   background: var(--vs-mod-node);
-  backdrop-filter: blur(22px) saturate(190%);
-  -webkit-backdrop-filter: blur(22px) saturate(190%);
+  backdrop-filter: var(--vs-mod-blur);
+  -webkit-backdrop-filter: var(--vs-mod-blur);
   border: 0.5px solid var(--vs-mod-rim);
   border-radius: 16px;
   box-shadow: var(--vs-mod-specular-soft);
+}
+.vs-studio[data-ui-style="modern"] .vs-ic-node.is-selected {
+  border-color: var(--vs-accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--vs-accent) 64%, transparent), var(--vs-mod-specular-soft);
+}
+.vs-studio[data-ui-style="modern"] .vs-ic-node.is-playing {
+  border-color: var(--vs-success);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--vs-success) 55%, transparent), var(--vs-mod-specular-soft);
+  animation: none;
 }
 .vs-studio[data-ui-style="modern"] .vs-ic-shot-card {
   padding: 6px;
@@ -4057,7 +4069,7 @@
   -webkit-backdrop-filter: var(--vs-mod-blur-strong);
   box-shadow: var(--vs-mod-specular);
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-workbench {
+.vs-studio[data-floating-panes="true"] .vs-workbench {
   position: relative;
   display: block;
   flex: 1;
@@ -4065,13 +4077,14 @@
   overflow: hidden;
   background: transparent;
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-stage {
+.vs-studio[data-floating-panes="true"] .vs-stage {
   position: absolute;
   inset: 0;
   z-index: 5;
   background: transparent;
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-stage-toolbar {
+.vs-studio[data-floating-panes="true"] .vs-stage:has(.vs-preview.is-expanded) { z-index: 35; }
+.vs-studio[data-floating-panes="true"] .vs-stage-toolbar {
   position: absolute;
   top: 10px;
   left: 256px;
@@ -4086,32 +4099,32 @@
   box-shadow: var(--vs-mod-specular);
   transition: left 280ms var(--vs-ease-lively), right 280ms var(--vs-ease-lively);
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-stage-body {
+.vs-studio[data-floating-panes="true"] .vs-stage-body {
   position: absolute;
   inset: 0;
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-stage[data-mode="monitor"] .vs-stage-monitor {
+.vs-studio[data-floating-panes="true"] .vs-stage[data-mode="monitor"] .vs-stage-monitor {
   padding: 64px 294px 140px 258px;
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"]:not([data-immersive="true"]) .vs-stage[data-mode="split"] .vs-stage-body {
+.vs-studio[data-floating-panes="true"]:not([data-immersive="true"]) .vs-stage[data-mode="split"] .vs-stage-body {
   top: 62px;
   left: 256px;
   right: 292px;
   bottom: 134px;
   gap: 10px;
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"]:not([data-immersive="true"]) .vs-stage[data-mode="split"] .vs-stage-monitor {
+.vs-studio[data-floating-panes="true"]:not([data-immersive="true"]) .vs-stage[data-mode="split"] .vs-stage-monitor {
   padding: 0;
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"]:not([data-immersive="true"]) .vs-stage[data-mode="split"] .vs-graph-shell {
+.vs-studio[data-floating-panes="true"]:not([data-immersive="true"]) .vs-stage[data-mode="split"] .vs-graph-shell {
   border-radius: 16px;
   border: 0.5px solid var(--vs-mod-rim);
   box-shadow: var(--vs-mod-specular-soft);
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-toasts {
+.vs-studio[data-floating-panes="true"] .vs-toasts {
   top: max(124px, calc(var(--dsh-frame-top-clearance, 0px) + 76px));
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-assets-panel {
+.vs-studio[data-floating-panes="true"] .vs-assets-panel {
   position: absolute;
   top: 10px;
   left: 10px;
@@ -4127,7 +4140,7 @@
   overflow: hidden;
   transition: transform 280ms var(--vs-ease-lively), opacity 220ms var(--vs-ease-out), visibility 280ms;
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-properties {
+.vs-studio[data-floating-panes="true"] .vs-properties {
   position: absolute;
   top: 10px;
   right: 10px;
@@ -4143,7 +4156,7 @@
   overflow: hidden;
   transition: transform 280ms var(--vs-ease-lively), opacity 220ms var(--vs-ease-out), visibility 280ms;
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-timeline {
+.vs-studio[data-floating-panes="true"] .vs-timeline {
   position: absolute;
   left: 10px;
   right: 10px;
@@ -4159,10 +4172,10 @@
   overflow: hidden;
   transition: transform 280ms var(--vs-ease-lively), opacity 220ms var(--vs-ease-out), visibility 280ms;
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-timeline-scroll {
+.vs-studio[data-floating-panes="true"] .vs-timeline-scroll {
   background: var(--vs-mod-well);
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-drawer {
+.vs-studio[data-floating-panes="true"] .vs-drawer {
   position: absolute;
   left: 10px;
   right: 10px;
@@ -4178,81 +4191,81 @@
   overflow: hidden;
   transition: transform 280ms var(--vs-ease-lively), opacity 220ms var(--vs-ease-out), visibility 280ms;
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-drawer-shell {
+.vs-studio[data-floating-panes="true"] .vs-drawer-shell {
   min-height: 0;
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-drawer.is-open .vs-drawer-bar {
+.vs-studio[data-floating-panes="true"] .vs-drawer.is-open .vs-drawer-bar {
   border-bottom-color: var(--vs-mod-rim-soft);
 }
 
 /* Safe HUD offsets when floating islands are visible */
-.vs-studio[data-ui-style="modern"][data-layout="wide"]:not([data-immersive="true"]) .vs-stage[data-mode="canvas"] .vs-ic-dock {
+.vs-studio[data-floating-panes="true"]:not([data-immersive="true"]) .vs-stage[data-mode="canvas"] .vs-ic-dock {
   top: 62px;
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"]:not([data-immersive="true"]) .vs-stage[data-mode="split"] .vs-ic-dock {
+.vs-studio[data-floating-panes="true"]:not([data-immersive="true"]) .vs-stage[data-mode="split"] .vs-ic-dock {
   top: 10px;
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"]:not([data-immersive="true"]) .vs-stage[data-mode="canvas"] .vs-graph-legend {
+.vs-studio[data-floating-panes="true"]:not([data-immersive="true"]) .vs-stage[data-mode="canvas"] .vs-graph-legend {
   left: 258px;
   bottom: 136px;
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"]:not([data-immersive="true"]) .vs-stage[data-mode="split"] .vs-graph-legend {
+.vs-studio[data-floating-panes="true"]:not([data-immersive="true"]) .vs-stage[data-mode="split"] .vs-graph-legend {
   left: 10px;
   bottom: 10px;
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"]:not([data-immersive="true"]) .vs-stage[data-mode="canvas"] .vs-graph-hud-right {
+.vs-studio[data-floating-panes="true"]:not([data-immersive="true"]) .vs-stage[data-mode="canvas"] .vs-graph-hud-right {
   right: 294px;
   bottom: 136px;
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"]:not([data-immersive="true"]) .vs-stage[data-mode="split"] .vs-graph-hud-right {
+.vs-studio[data-floating-panes="true"]:not([data-immersive="true"]) .vs-stage[data-mode="split"] .vs-graph-hud-right {
   right: 10px;
   bottom: 10px;
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"]:not([data-immersive="true"]) .vs-word-panel {
+.vs-studio[data-floating-panes="true"]:not([data-immersive="true"]) .vs-word-panel {
   top: 62px;
   right: 294px;
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"]:not([data-immersive="true"]) .vs-chain-note {
+.vs-studio[data-floating-panes="true"]:not([data-immersive="true"]) .vs-chain-note {
   top: 108px;
 }
 
 /* Smooth spatial slide-out in Immersive Canvas mode */
-.vs-studio[data-ui-style="modern"][data-layout="wide"][data-immersive="true"] .vs-stage-toolbar {
+.vs-studio[data-floating-panes="true"][data-immersive="true"] .vs-stage-toolbar {
   left: 12px;
   right: 12px;
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"][data-immersive="true"] .vs-ic-dock {
+.vs-studio[data-floating-panes="true"][data-immersive="true"] .vs-ic-dock {
   top: 62px;
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"][data-immersive="true"] .vs-stage[data-mode="monitor"] .vs-stage-monitor,
-.vs-studio[data-ui-style="modern"][data-layout="wide"][data-immersive="true"] .vs-stage[data-mode="split"] .vs-stage-monitor {
+.vs-studio[data-floating-panes="true"][data-immersive="true"] .vs-stage[data-mode="monitor"] .vs-stage-monitor,
+.vs-studio[data-floating-panes="true"][data-immersive="true"] .vs-stage[data-mode="split"] .vs-stage-monitor {
   padding: 64px 16px 16px;
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"][data-immersive="true"] .vs-graph-legend {
+.vs-studio[data-floating-panes="true"][data-immersive="true"] .vs-graph-legend {
   left: 14px;
   bottom: 14px;
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"][data-immersive="true"] .vs-graph-hud-right {
+.vs-studio[data-floating-panes="true"][data-immersive="true"] .vs-graph-hud-right {
   right: 14px;
   bottom: 14px;
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"][data-immersive="true"] .vs-word-panel {
+.vs-studio[data-floating-panes="true"][data-immersive="true"] .vs-word-panel {
   top: 62px;
   right: 14px;
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"][data-immersive="true"] :is(.vs-assets-panel, .vs-properties, .vs-timeline, .vs-drawer) {
+.vs-studio[data-floating-panes="true"][data-immersive="true"] :is(.vs-assets-panel, .vs-properties, .vs-timeline, .vs-drawer) {
   display: flex !important;
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"][data-immersive="true"] .vs-assets-panel {
+.vs-studio[data-floating-panes="true"][data-immersive="true"] .vs-assets-panel {
   transform: translateX(-28px);
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"][data-immersive="true"] .vs-properties {
+.vs-studio[data-floating-panes="true"][data-immersive="true"] .vs-properties {
   transform: translateX(28px);
 }
-.vs-studio[data-ui-style="modern"][data-layout="wide"][data-immersive="true"] :is(.vs-timeline, .vs-drawer) {
+.vs-studio[data-floating-panes="true"][data-immersive="true"] :is(.vs-timeline, .vs-drawer) {
   transform: translateY(28px);
 }
 
@@ -4261,7 +4274,7 @@
     border-color: color-mix(in srgb, var(--vs-accent) 42%, var(--vs-mod-rim));
     box-shadow: var(--vs-mod-specular), 0 0 0 1px color-mix(in srgb, var(--vs-accent) 18%, transparent);
   }
-  .vs-studio[data-ui-style="modern"] .vs-ic-node:hover:not(.is-selected) {
+  .vs-studio[data-ui-style="modern"] .vs-ic-node:hover:not(.is-selected):not(.is-playing) {
     border-color: color-mix(in srgb, var(--vs-accent) 48%, var(--vs-mod-rim));
     box-shadow: var(--vs-mod-specular);
   }

@@ -162,6 +162,108 @@ test('two surfaces sharing a project controller keep their playback independent'
   });
 });
 
+test('modern and classic share style across surfaces and reload while keeping independent playback and saved data',{skip:!env.browserAvailable,timeout:90_000},async()=>{
+  await studio('scheme=light&surface=split-host',async page=>{
+    await page.setViewportSize({width:1720,height:900});
+    const main=page.locator('[data-video-studio-surface="main"]');
+    const right=page.locator('[data-video-studio-surface="right"]');
+    await main.locator('.vs-studio[data-layout="wide"][data-ui-style="modern"]').waitFor();
+    await right.locator('.vs-studio[data-layout="narrow"][data-ui-style="modern"]').waitFor();
+    const clip=main.locator('.vs-clip').nth(1);
+    await clip.click();
+    await page.waitForFunction(()=>document.querySelector('[data-video-studio-surface="right"] [data-testid="current-frame"]')?.textContent==='96');
+    const clipBox=await clip.boundingBox(),ruler=await main.locator('.vs-timeline-ruler').boundingBox();
+    assert.ok(clipBox&&ruler);
+    await page.mouse.click(clipBox.x+clipBox.width/2,ruler.y+ruler.height/2);
+    const frame=await main.getByTestId('current-frame').textContent();
+    assert.ok(Math.abs(Number(frame)-144)<=1);
+    const before=await page.evaluate(()=>{
+      const c=(window as any).harnessController;
+      const s=c.getSnapshot();
+      c.setSourceDraft(s.selected,{html:'<div>draft across styles</div>',css:'',js:''});
+      (window as any).styleSwitchFrame=document.querySelector('[data-video-studio-surface="main"] iframe');
+      return {selected:s.selected,revision:s.snapshot.project.revision};
+    });
+    await right.getByRole('button',{name:'切换界面风格'}).click();
+    await main.locator('.vs-studio[data-ui-style="classic"]').waitFor();
+    await right.locator('.vs-studio[data-ui-style="classic"]').waitFor();
+    assert.equal(await main.getByTestId('current-frame').textContent(),frame);
+    assert.equal(await right.getByTestId('current-frame').textContent(),'96');
+    const state=await page.evaluate(()=>{
+      const c=(window as any).harnessController,s=c.getSnapshot();
+      return {selected:s.selected,revision:s.snapshot.project.revision,draft:c.getSourceDraft(s.selected)?.source.html,iframeUnchanged:(window as any).styleSwitchFrame===document.querySelector('[data-video-studio-surface="main"] iframe')};
+    });
+    assert.deepEqual(state,{...before,draft:'<div>draft across styles</div>',iframeUnchanged:true});
+    assert.equal((await calls(page)).includes('save'),false);
+    await page.reload();
+    await main.locator('.vs-studio[data-ui-style="classic"]').waitFor();
+    await main.getByRole('button',{name:/用文字修改/}).click();
+    const palette=main.locator('.vs-cmd-palette');
+    await palette.getByRole('radio',{name:'画布命令'}).click();
+    await palette.getByRole('button',{name:'切换现代界面',exact:true}).click();
+    await main.locator('.vs-studio[data-ui-style="modern"]').waitFor();
+    await right.locator('.vs-studio[data-ui-style="modern"]').waitFor();
+  });
+});
+
+test('narrow film library shows both style labels and supports keyboard switching',{skip:!env.browserAvailable,timeout:90_000},async()=>{
+  await studio('scheme=dark',async page=>{
+    await page.setViewportSize({width:390,height:760});
+    await page.evaluate(()=>void (window as any).harnessController.showProjects());
+    const root=page.locator('.vs-studio[data-layout="narrow"]');
+    const options=root.getByRole('radiogroup',{name:'界面风格'});
+    const modern=options.getByRole('radio',{name:'现代'}),classic=options.getByRole('radio',{name:'经典'});
+    await modern.locator('span').waitFor();
+    await classic.locator('span').waitFor();
+    await modern.focus();await page.keyboard.press('ArrowRight');
+    await page.locator('.vs-studio[data-ui-style="classic"]').waitFor();
+    assert.equal(await classic.getAttribute('aria-checked'),'true');
+    await page.keyboard.press('ArrowLeft');
+    await page.locator('.vs-studio[data-ui-style="modern"]').waitFor();
+    assert.equal(await modern.getAttribute('aria-checked'),'true');
+  });
+});
+
+test('modern wide drawer and expanded preview keep their controls reachable',{skip:!env.browserAvailable,timeout:90_000},async()=>{
+  await studio('scheme=dark&stageMode=split',async page=>{
+    const root=page.locator('.vs-studio');
+    await page.locator('.vs-studio[data-floating-panes="true"]').waitFor();
+    await page.getByRole('button',{name:'打开大预览',exact:true}).click();
+    await page.locator('.vs-preview.is-expanded').waitFor();
+    assert.equal(await page.locator('.vs-preview.is-expanded').evaluate(element=>{
+      const {left,right,top}=element.getBoundingClientRect();
+      return [left+32,right-32].every(x=>!!document.elementFromPoint(x,top+100)?.closest('.vs-preview.is-expanded'));
+    }),true);
+    await page.keyboard.press('Escape');
+    await page.getByRole('tab',{name:'声音与配音',exact:true}).click();
+    await page.locator('.vs-drawer.is-open').waitFor();
+    assert.equal(await root.getAttribute('data-floating-panes'),null);
+    await page.getByRole('button',{name:'播放',exact:true}).click({trial:true});
+    await page.locator('.vs-clip').first().click({trial:true});
+    await page.getByRole('button',{name:'切换界面风格'}).click();
+    await page.locator('.vs-studio[data-ui-style="classic"] .vs-drawer.is-open').waitFor();
+    await page.getByRole('button',{name:'播放',exact:true}).click({trial:true});
+    await page.locator('.vs-clip').first().click({trial:true});
+    await page.getByRole('button',{name:'切换界面风格'}).click();
+    await page.getByRole('button',{name:'收起面板',exact:true}).click();
+    await page.locator('.vs-studio[data-floating-panes="true"]').waitFor();
+  });
+});
+
+test('both styles keep the stage switch and command entry inside a 320px sidebar',{skip:!env.browserAvailable,timeout:90_000},async()=>{
+  await studio('scheme=dark&stageMode=canvas&locale=en',async page=>{
+    await page.setViewportSize({width:320,height:640});
+    const root=page.locator('.vs-studio[data-layout="narrow"]');
+    await root.waitFor();
+    for(const style of ['modern','classic']){
+      await page.locator(`.vs-studio[data-ui-style="${style}"]`).waitFor();
+      await page.locator('.vs-word-trigger').click({trial:true});
+      await page.locator('.vs-style-chip').click();
+    }
+    await page.locator('.vs-studio[data-ui-style="modern"]').waitFor();
+  });
+});
+
 test('the minimap initializes and pans when the canvas view was already selected',{skip:!env.browserAvailable,timeout:90_000},async()=>{
   await studio('scheme=light&stageMode=canvas',async page=>{
     const minimap=page.locator('.vs-graph-minimap canvas');

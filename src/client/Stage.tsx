@@ -40,6 +40,7 @@ export function Stage({
   immersive,
   onToggleImmersive,
   uiStyle,
+  floatingPanes,
   onToggleUiStyle,
   onCanvasChange,
   onGraphRemoved,
@@ -89,6 +90,7 @@ export function Stage({
   immersive: boolean;
   onToggleImmersive: () => void;
   uiStyle: 'modern' | 'classic';
+  floatingPanes: boolean;
   onToggleUiStyle: () => void;
   onCanvasChange: (next: VideoProject, offerUndo?: boolean) => boolean | void;
   onGraphRemoved: (removal: { shots: string[]; assets: { name: string; links: number }[] }) => void;
@@ -273,6 +275,7 @@ export function Stage({
             type="button"
             className="vs-style-chip"
             aria-label={t('切换界面风格')}
+            aria-pressed={uiStyle === 'modern'}
             title={uiStyle === 'modern' ? t('当前：现代液态玻璃 · 点击切换经典界面') : t('当前：经典工作台 · 点击切换现代界面')}
             onClick={onToggleUiStyle}
           >
@@ -317,7 +320,9 @@ export function Stage({
             project={project}
             scheme={state.scheme}
             uiStyle={uiStyle}
-            layout={layout}
+            insetForPanes={floatingPanes && stageMode === 'canvas' && !immersive}
+            viewportLayout={stageMode === 'split' ? 'split' : layout}
+            visible={canvasVisible}
             selectedId={state.selected}
             locked={locked}
             playhead={playhead}

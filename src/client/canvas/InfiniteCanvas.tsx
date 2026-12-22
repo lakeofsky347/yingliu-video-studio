@@ -79,7 +79,9 @@ export interface InfiniteCanvasProps {
   project: VideoProject;
   scheme: 'light' | 'dark';
   uiStyle?: 'modern' | 'classic';
-  layout?: 'wide' | 'medium' | 'narrow';
+  insetForPanes?: boolean;
+  viewportLayout?: 'wide' | 'medium' | 'narrow' | 'split';
+  visible?: boolean;
   selectedId: string | null;
   locked: boolean;
   playhead: Playhead;
@@ -156,7 +158,9 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     project,
     scheme,
     uiStyle = 'modern',
-    layout = 'wide',
+    insetForPanes = false,
+    viewportLayout = 'wide',
+    visible = true,
     selectedId,
     locked,
     playhead,
@@ -190,7 +194,8 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
   const shellRef = useRef<HTMLDivElement>(null);
   const bgCanvasRef = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState({ width: 800, height: 500 });
-  const [camera, setCamera] = useState<CanvasViewport>(() => loadSavedViewport(project.id) ?? { x: 40, y: 40, zoom: 0.9 });
+  const viewportKey = uiStyle === 'classic' && viewportLayout === 'wide' ? project.id : `${project.id}:${uiStyle}:${insetForPanes ? 'floating' : viewportLayout}`;
+  const [camera, setCamera] = useState<CanvasViewport>(() => loadSavedViewport(viewportKey) ?? { x: 40, y: 40, zoom: 0.9 });
   const cameraRef = useRef(camera);
   const runtimeCtxRef = useRef<CanvasRuntimeContext | null>(null);
   cameraRef.current = camera;
@@ -209,8 +214,6 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
   schemeRef.current = scheme;
   const uiStyleRef = useRef<'modern' | 'classic'>(uiStyle);
   uiStyleRef.current = uiStyle;
-  const layoutRef = useRef<'wide' | 'medium' | 'narrow'>(layout);
-  layoutRef.current = layout;
   const motesRef = useRef<{ x: number; y: number; vx: number; vy: number; size: number; phase: number }[] | null>(null);
   if (!motesRef.current) {
     motesRef.current = Array.from({ length: 20 }, (_, i) => ({
@@ -222,36 +225,25 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       phase: i * 1.3,
     }));
   }
+  const overlayBounds = useCallback((w: number, h: number) => {
+    return insetForPanes
+      ? { minX: 256, maxX: w - 292, minY: 66, maxY: h - 148 }
+      : { minX: 12, maxX: w - 12, minY: 12, maxY: h - 12 };
+  }, [insetForPanes]);
   const fitInSafeZone = useCallback(
     (nodes: readonly CanvasNodeRecord[], frames: readonly CanvasFrameRecord[], w: number, h: number): CanvasViewport => {
-      const studio = shellRef.current?.closest('.vs-studio');
-      const immersive = studio?.getAttribute('data-immersive') === 'true';
-      const isSplit = shellRef.current?.closest('.vs-stage')?.getAttribute('data-mode') === 'split';
-      if (uiStyleRef.current === 'modern' && layoutRef.current === 'wide' && !immersive && !isSplit && w > 820 && h > 420) {
-        const left = 256;
-        const right = 292;
-        const top = 66;
-        const bottom = 148;
-        const safeW = w - left - right;
-        const safeH = h - top - bottom;
-        if (safeW > 320 && safeH > 220) {
-          const cam = computeFitCamera(nodes, frames, safeW, safeH);
-          return { x: cam.x + left, y: cam.y + top, zoom: cam.zoom };
-        }
-      }
-      return computeFitCamera(nodes, frames, w, h);
+      if (!insetForPanes) return computeFitCamera(nodes, frames, w, h);
+      const {minX, maxX, minY, maxY} = overlayBounds(w, h);
+      const camera = computeFitCamera(nodes, frames, maxX - minX, maxY - minY);
+      return {x:camera.x + minX, y:camera.y + minY, zoom:camera.zoom};
     },
-    [],
+    [insetForPanes, overlayBounds],
   );
-  const overlayBounds = (w: number, h: number) => {
-    const studio = shellRef.current?.closest('.vs-studio');
-    const immersive = studio?.getAttribute('data-immersive') === 'true';
-    const isSplit = shellRef.current?.closest('.vs-stage')?.getAttribute('data-mode') === 'split';
-    if (uiStyleRef.current === 'modern' && layoutRef.current === 'wide' && !immersive && !isSplit && w > 820 && h > 420) {
-      return { minX: 256, maxX: w - 292, minY: 62, maxY: h - 138 };
-    }
-    return { minX: 12, maxX: w - 12, minY: 12, maxY: h - 12 };
-  };
+  const focusInSafeZone = useCallback((node: Pick<CanvasNodeRecord, 'x' | 'y' | 'width' | 'height'>, w: number, h: number, scale?: number) => {
+    const {minX, maxX, minY, maxY} = overlayBounds(w, h);
+    const camera = computeFocusCamera(node, maxX - minX, maxY - minY, cameraRef.current.zoom, scale);
+    return {x:camera.x + minX, y:camera.y + minY, zoom:camera.zoom};
+  }, [overlayBounds]);
 
   // Local transient canvas state for silky 60fps dragging before committing to project save
   const baseCanvas = useMemo(() => reconcileCanvasWithProject(project), [project]);
@@ -408,9 +400,9 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       cameraRef.current = next;
       setCamera(next);
       onViewport?.(next.zoom);
-      if (persist) saveViewport(project.id, next);
+      if (persist) saveViewport(viewportKey, next);
     },
-    [onViewport, project.id],
+    [onViewport, viewportKey],
   );
   const viewportSize = () => {
     const shell = shellRef.current;
@@ -445,7 +437,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     [applyCamera, stopAnim],
   );
 
-  useEffect(() => () => stopAnim(), [project.id, stopAnim]);
+  useEffect(() => () => { cancelGestureRef.current?.(); stopAnim(); }, [viewportKey, stopAnim]);
 
   useEffect(() => {
     const move = (event: PointerEvent) => {
@@ -467,12 +459,12 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       touchesRef.current.delete(event.pointerId);
       if (pinchRef.current?.ids.includes(event.pointerId)) {
         pinchRef.current = null;
-        saveViewport(project.id, cameraRef.current);
+        saveViewport(viewportKey, cameraRef.current);
       }
     };
     const reset = () => {
       touchesRef.current.clear();
-      if (pinchRef.current) saveViewport(project.id, cameraRef.current);
+      if (pinchRef.current) saveViewport(viewportKey, cameraRef.current);
       pinchRef.current = null;
     };
     window.addEventListener('pointermove', move);
@@ -486,19 +478,19 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       window.removeEventListener('blur', reset);
       reset();
     };
-  }, [applyCamera, project.id]);
+  }, [applyCamera, viewportKey]);
 
   // Fit on initial project load when no saved viewport exists
   useEffect(() => {
-    if (initFittedRef.current === project.id) return;
+    if (!visible || initFittedRef.current === viewportKey) return;
     const shell = shellRef.current;
     if (!shell || shell.clientWidth <= 120 || shell.clientHeight <= 120) return;
     stopAnim();
-    initFittedRef.current = project.id;
-    const saved = loadSavedViewport(project.id);
+    initFittedRef.current = viewportKey;
+    const saved = loadSavedViewport(viewportKey);
     if (saved) applyCamera(saved, false);
     else animateTo(fitInSafeZone(baseCanvas.nodes, baseCanvas.frames, shell.clientWidth, shell.clientHeight), false);
-  }, [project.id, size.width, size.height, baseCanvas.nodes, baseCanvas.frames, applyCamera, animateTo, fitInSafeZone, stopAnim]);
+  }, [viewportKey, visible, size.width, size.height, baseCanvas.nodes, baseCanvas.frames, applyCamera, animateTo, fitInSafeZone, stopAnim]);
 
   // Draw crisp architectural dot matrix + atmospheric tint + cursor-reactive bit grid + event bit bursts.
   const drawBgCanvas = useCallback(() => {
@@ -707,14 +699,16 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
 
   // Subtle ambient drift loop strictly in modern mode while canvas is visible & page active.
   useEffect(() => {
-    if (uiStyle !== 'modern' || reducedMotion() || typeof requestAnimationFrame !== 'function') return;
+    if (uiStyle !== 'modern' || !visible || typeof requestAnimationFrame !== 'function') return;
+    const motion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
     let raf = 0;
     let last = performance.now();
     const tick = (now: number) => {
-      const shell = shellRef.current;
-      const dt = Math.min(48, Math.max(0, now - last));
-      last = now;
-      if (!document.hidden && shell && shell.clientWidth > 0 && shell.clientHeight > 0 && motesRef.current) {
+      if (document.hidden || motion?.matches) { raf = 0; return; }
+      const elapsed = now - last;
+      if (elapsed >= 50 && motesRef.current) {
+        const dt = Math.min(100, elapsed);
+        last = now;
         for (const m of motesRef.current) {
           m.x = (m.x + m.vx * dt + 1) % 1;
           m.y = (m.y + m.vy * dt + 1) % 1;
@@ -723,9 +717,22 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       }
       raf = requestAnimationFrame(tick);
     };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [uiStyle, drawBgCanvas]);
+    const sync = () => {
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+      if (document.hidden || motion?.matches) { drawBgCanvas(); return; }
+      last = performance.now();
+      raf = requestAnimationFrame(tick);
+    };
+    document.addEventListener('visibilitychange', sync);
+    motion?.addEventListener('change', sync);
+    sync();
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      document.removeEventListener('visibilitychange', sync);
+      motion?.removeEventListener('change', sync);
+    };
+  }, [uiStyle, visible, drawBgCanvas]);
 
   useEffect(() => () => {
     if (fxRafRef.current) cancelAnimationFrame(fxRafRef.current);
@@ -982,7 +989,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     ref,
     () => ({
       fit: (animate = true) => {
-        initFittedRef.current = project.id;
+        initFittedRef.current = viewportKey;
         const { width, height } = viewportSize();
         animateTo(fitInSafeZone(liveCanvasRef.current.nodes, liveCanvasRef.current.frames, width, height), animate);
       },
@@ -990,9 +997,9 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         const targetId = nodeId ?? [...selectedSet][0] ?? project.shotOrder[0];
         const node = liveCanvasRef.current.nodes.find(n => n.id === targetId) ?? liveCanvasRef.current.frames.find(f => f.id === targetId);
         if (!node) return;
-        initFittedRef.current = project.id;
+        initFittedRef.current = viewportKey;
         const { width, height } = viewportSize();
-        animateTo(computeFocusCamera(node, width, height, cameraRef.current.zoom, scale), animate);
+        animateTo(focusInSafeZone(node, width, height, scale), animate);
       },
       zoom: (nextZoom: number) => {
         stopAnim();
@@ -1020,7 +1027,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         return !!runtimeCtxRef.current && registry.runCommand(id, runtimeCtxRef.current);
       },
     }),
-    [animateTo, applyCamera, arrange, createNodeAt, groupSelection, packSubgraph, project.shotOrder, registry, selectedSet, size.height, size.width, stopAnim],
+    [animateTo, applyCamera, arrange, createNodeAt, fitInSafeZone, focusInSafeZone, groupSelection, packSubgraph, project.shotOrder, registry, selectedSet, size.height, size.width, stopAnim, viewportKey],
   );
 
   // Wheel pan & cursor-anchored pinch zoom
@@ -1367,7 +1374,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       }
       applyCamera({ ...origCam, x: origCam.x + ev.clientX - startCX, y: origCam.y + ev.clientY - startCY }, false);
     };
-    const up = () => saveViewport(project.id, cameraRef.current);
+    const up = () => saveViewport(viewportKey, cameraRef.current);
     beginGesture(e.pointerId, move, up, up);
   };
   const handleBackgroundPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -1747,11 +1754,13 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     const minY = Math.min(...chosen.map(n => n.y));
     const cx = ((minX + maxX) / 2) * camera.zoom + camera.x;
     const top = minY * camera.zoom + camera.y - 46;
+    const bounds = overlayBounds(size.width, size.height);
+    const halfWidth = Math.min(180, (bounds.maxX - bounds.minX) / 2);
     return {
-      left: Math.max(180, Math.min(size.width - 180, cx)),
-      top: Math.max(12, top),
+      left: Math.max(bounds.minX + halfWidth, Math.min(bounds.maxX - halfWidth, cx)),
+      top: Math.max(bounds.minY + 34, Math.min(bounds.maxY, top)),
     };
-  }, [camera, liveCanvas.nodes, selectedSet, size.width]);
+  }, [camera, liveCanvas.nodes, overlayBounds, selectedSet, size.width, size.height]);
 
   // Quick-add filtered node list
   const quickItems = useMemo(() => {
@@ -2143,6 +2152,8 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
           style={{
             left: Math.max(b.minX, Math.min(Math.max(b.minX, b.maxX - 244), quickAdd.screenX)),
             top: Math.max(b.minY, Math.min(Math.max(b.minY, b.maxY - 312), quickAdd.screenY)),
+            maxWidth: Math.max(0, b.maxX - b.minX),
+            maxHeight: Math.max(0, Math.min(312, b.maxY - b.minY)),
           }}
           role="dialog"
           aria-label={t('添加节点')}
@@ -2194,7 +2205,10 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
           style={{
             left: Math.max(b.minX, Math.min(Math.max(b.minX, b.maxX - 210), contextMenu.screenX)),
             top: Math.max(b.minY, Math.min(Math.max(b.minY, b.maxY - 250), contextMenu.screenY)),
+            maxWidth: Math.max(0, b.maxX - b.minX),
+            maxHeight: Math.max(0, Math.min(250, b.maxY - b.minY)),
           }}
+          data-ic-scroll=""
           role="menu"
         >
           {contextMenu.kind === 'node' && contextMenu.targetId && (
@@ -2305,7 +2319,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
           <span className="vs-separator" />
           <button type="button" aria-label={t('聚焦选中')} title={t('聚焦选中')} disabled={!selectedSet.size} onClick={() => {
             const first = liveCanvas.nodes.find(n => selectedSet.has(n.id));
-            if (first) animateTo(computeFocusCamera(first, size.width, size.height, cameraRef.current.zoom));
+            if (first) animateTo(focusInSafeZone(first, size.width, size.height));
           }}><Icon name="focus" /></button>
           <button type="button" aria-label={t('全图概览')} title={t('全图概览')} onClick={() => animateTo(fitInSafeZone(liveCanvas.nodes, liveCanvas.frames, size.width, size.height))}><Icon name="fit" /></button>
           <button type="button" aria-label={t('整理画布')} title={t('整理画布')} disabled={locked} onClick={arrange}><Icon name="grid" /></button>
