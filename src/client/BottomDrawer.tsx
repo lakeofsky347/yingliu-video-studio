@@ -5,7 +5,7 @@ import { Icon } from './icons.tsx';
 export interface DrawerTab<T extends string> { id:T; label:string; icon:string; badge?:ReactNode }
 /**
  * Collapsible, resizable bottom drawer. Tabs stay visible when collapsed; choosing a tab opens it.
- * `flash` increments whenever another surface opens a panel, so the drawer can draw attention to itself.
+ * Uses CSS grid-template-rows smoothing while preserving crisp hidden semantics when collapsed.
  */
 export function BottomDrawer<T extends string>({tabs,active,open,height,flash,onSelect,onToggle,onResize,children}:{
   tabs:DrawerTab<T>[];active:T|null;open:boolean;height:number;flash:number;
@@ -36,6 +36,8 @@ export function BottomDrawer<T extends string>({tabs,active,open,height,flash,on
       </div>
       <button type="button" className="vs-iconbutton vs-drawer-toggle" aria-expanded={open} aria-label={open?t("收起面板"):t("展开面板")} title={open?t("收起面板"):t("展开面板")} onClick={onToggle}><Icon name={open?'chevronDown':'chevronUp'}/></button>
     </div>
-    <div className="vs-drawer-body" role="tabpanel" hidden={!open}>{open&&children}</div>
+    <div className="vs-drawer-shell">
+      <div className="vs-drawer-body" role="tabpanel" hidden={!open}>{open&&children}</div>
+    </div>
   </section>;
 }

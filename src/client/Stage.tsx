@@ -6,6 +6,7 @@ import { t, useLocale, systemMessage } from './i18n.ts';
 import { Button, Icon, IconButton } from './icons.tsx';
 import { targetLabel } from './output-settings.tsx';
 import { Preview } from './Preview.tsx';
+import { SegmentedControl } from './SegmentedControl.tsx';
 import type { Playhead } from './playhead-store.ts';
 
 export type StageMode='monitor'|'canvas'|'split';
@@ -30,9 +31,15 @@ export function Stage({project,snapshot,state,controller,playhead,layout,stageMo
     <div className="vs-stage-toolbar">
       <div className="vs-stage-left">
         {layout!=='wide'&&<IconButton icon="sidebar" label={t("资产库")} active={assetsOpen} onClick={onToggleAssets}/>}
-        <div className="vs-segmented vs-stage-modes" role="radiogroup" aria-label={t("舞台视图")}>
-          {([['monitor','monitor',t("监视器")],['canvas','graph',t("分镜画布")],['split','split',t("分栏")]] as const).map(([mode,icon,label])=>(layout==='narrow'&&mode==='split')?null:<button type="button" role="radio" key={mode} aria-label={label} aria-checked={stageMode===mode} className={stageMode===mode?'is-active':''} title={label} onClick={()=>onStageMode(mode)}><Icon name={icon}/><span>{label}</span></button>)}
-        </div>
+        <SegmentedControl
+          className="vs-stage-modes"
+          label={t("舞台视图")}
+          value={stageMode}
+          onChange={onStageMode}
+          options={([['monitor','monitor',t("监视器")],['canvas','graph',t("分镜画布")],['split','split',t("分栏")]] as const)
+            .filter(([mode])=>!(layout==='narrow'&&mode==='split'))
+            .map(([value,icon,label])=>({value,icon,label}))}
+        />
         <button type="button" className="vs-format-chip" aria-label={t("打开输出设定")} title={t("输出设定")} onClick={onOutputSettings}>{targetLabel(project.target)}</button>
         <span className={`vs-duration ${durationOff?'is-off':''}`} title={t("/ 目标 {value0} 秒", {value0: project.targetDuration})}><strong>{duration.toFixed(1)}s</strong><small>/ {project.targetDuration}s</small></span>
       </div>
@@ -75,10 +82,16 @@ export function Stage({project,snapshot,state,controller,playhead,layout,stageMo
       </div>
       {wordOpen&&<div className="vs-word-panel" role="dialog" aria-label={t("用文字修改")}>
         <div className="vs-word-head">
-          <div className="vs-segmented is-compact" role="radiogroup" aria-label={t("修改范围")}>
-            <button type="button" role="radio" aria-checked={editScope==='shot'} className={editScope==='shot'?'is-active':''} disabled={!selectedShot} onClick={()=>onEditScope('shot')}>{t("当前镜头")}</button>
-            <button type="button" role="radio" aria-checked={editScope==='film'} className={editScope==='film'?'is-active':''} onClick={()=>onEditScope('film')}>{t("整部影片")}</button>
-          </div>
+          <SegmentedControl
+            compact
+            label={t("修改范围")}
+            value={editScope}
+            onChange={onEditScope}
+            options={[
+              {value:'shot',label:t("当前镜头"),disabled:!selectedShot},
+              {value:'film',label:t("整部影片")},
+            ]}
+          />
           <IconButton icon="close" label={t("关闭")} onClick={()=>onWordOpen(false)}/>
         </div>
         <h3>{editScope==='shot'&&selectedShot?t("修改「{value0}」", {value0: selectedShot.title}):t("继续打磨整部影片")}</h3>

@@ -11,7 +11,7 @@ export function Dialog({label,onClose,busy=false,leaving:externalLeaving=false,c
     if(closing.current.busy||closing.current.leaving)return;
     if(reducedMotion()){closing.current.onClose();return;}
     setLeaving(true);closing.current.leaving=true;
-    closeTimer.current=setTimeout(()=>closing.current.onClose(),150);
+    closeTimer.current=setTimeout(()=>closing.current.onClose(),160);
   };
   useEffect(()=>{
     const dialog=panel.current;

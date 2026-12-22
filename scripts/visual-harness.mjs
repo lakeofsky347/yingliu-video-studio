@@ -34,16 +34,29 @@ parent.postMessage({type:'video-studio/ready'},'*');</script>`;
 const thumb=frame=>{const i=Math.min(2,Math.floor(frame/96)),c=palettes[i];return `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${c[0]}"/><stop offset="1" stop-color="${c[1]}"/></linearGradient></defs><rect width="320" height="180" fill="url(#g)"/><circle cx="250" cy="50" r="20" fill="${c[2]}"/><text x="28" y="100" font-size="26" font-family="PingFang SC,sans-serif" font-weight="700" fill="#fff">${titles[i]}</text></svg>`;};
 const street=`<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f6d6a8"/><stop offset="1" stop-color="#5b7c8a"/></linearGradient></defs><rect width="1600" height="900" fill="url(#g)"/><g fill="#2c3e48">${Array.from({length:14},(_,i)=>`<rect x="${i*118}" y="${380+((i*53)%220)}" width="96" height="900"/>`).join('')}</g></svg>`;
 
+const dshThemeDir=path.join(root,'.local/v1-host/node_modules/@deepseek-ai/dsh-client-ui-theme/src/styles');
+const dshThemeFiles=['base.css','design-platform.css','corner-shape.css','gradient-shadow-text.css'];
+const useDshTheme=!process.argv.includes('--no-dsh-theme');
+let dshThemeCss='';
+if(useDshTheme){
+  try{
+    const parts=await Promise.all(dshThemeFiles.map(file=>fs.readFile(path.join(dshThemeDir,file),'utf8')));
+    dshThemeCss=parts.join('\n');
+  }catch{/* Optional when host theme package is unavailable. */}
+}
+
 const server=createServer(async(req,res)=>{
   const url=new URL(req.url||'/','http://x');
   if(url.pathname==='/fixture.js'){res.setHeader('Content-Type','text/javascript');res.end(await fs.readFile(path.join(buildDir,'fixture.js')));return;}
+  if(url.pathname==='/dsh-theme.css'){res.setHeader('Content-Type','text/css');res.end(dshThemeCss);return;}
   if(url.pathname==='/studio.css'){res.setHeader('Content-Type','text/css');res.end(await fs.readFile(path.join(root,'src/client/styles.css')));return;}
   if(url.pathname.startsWith('/frame')){res.setHeader('Content-Type','text/html');res.end(framePage);return;}
   if(url.pathname.startsWith('/thumb/')){res.setHeader('Content-Type','image/svg+xml');res.end(thumb(Number(url.pathname.slice(7).replace('.svg',''))||0));return;}
   if(url.pathname==='/assets/street.svg'){res.setHeader('Content-Type','image/svg+xml');res.end(street);return;}
   if(url.pathname.startsWith('/assets/')){res.statusCode=404;res.end();return;}
+  const isDark=url.searchParams.get('scheme')==='dark';
   res.setHeader('Content-Type','text/html');
-  res.end(`<!doctype html><html><meta charset="utf-8"><link rel="stylesheet" href="/studio.css"><style>html,body{margin:0;height:100%}body{background:#888}#root{height:100vh;display:flex;flex-direction:column}</style><body><div id="root"></div><script type="module" src="/fixture.js"></script></body></html>`);
+  res.end(`<!doctype html><html data-platform="darwin"><meta charset="utf-8">${dshThemeCss?'<link rel="stylesheet" href="/dsh-theme.css">':''}<link rel="stylesheet" href="/studio.css"><style>html,body{margin:0;height:100%}#root{height:100vh;display:flex;flex-direction:column}</style><body${isDark?' data-ds-dark-theme=""':''}><div id="root"></div><script type="module" src="/fixture.js"></script></body></html>`);
 });
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 const port=server.address().port;

@@ -304,6 +304,7 @@ export const clientMainEnglish: Record<string, string> = {
   "「{value0}」的关联工程": "Projects linked to “{value0}”",
   "打开工作台继续编辑，或关联会话让模型接着创作。": "Open the studio to continue editing, or link a chat to work with a model.",
   "正在创作": "In progress",
+  "筛选影片状态": "Filter film status",
   "已归档 {value0}": "Archived {value0}",
   "搜索影片工程": "Search film projects",
   "搜索影片名称或目录…": "Search film names or folders…",

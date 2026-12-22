@@ -8,6 +8,7 @@ import { Field } from './EnvironmentPanel.tsx';
 import { NumberField } from './NumberField.tsx';
 import { OutputSettings } from './output-settings.tsx';
 import { VideoClipEditor } from './MediaPanel.tsx';
+import { SegmentedControl } from './SegmentedControl.tsx';
 
 const FOLD_KEY='vs-property-folds';
 function readFolds():Record<string,boolean>{try{return JSON.parse(globalThis.localStorage?.getItem(FOLD_KEY)||'{}')||{};}catch{return {};}}
@@ -47,7 +48,7 @@ export function PropertiesPanel({project,controller,selectedShot,selectedAsset,a
           <Field label={t("镜头标题")}><input value={selectedShot.title} onChange={e=>shot({title:e.target.value})}/></Field>
           <div className="vs-field-pair">
             <Field label={t("时长（秒）")}><NumberField value={Number((selectedShot.durationFrames/fps).toFixed(2))} min={0.05} step={0.1} label={t("时长（秒）")} onCommit={n=>shot({durationFrames:Math.max(1,Math.round(n*fps))})}/></Field>
-            <Field label={t("镜头转场")}><div className="vs-segmented" role="radiogroup" aria-label={t("镜头转场")}>{(['cut','fade'] as const).map(value=><button type="button" role="radio" key={value} aria-checked={selectedShot.transition===value} className={selectedShot.transition===value?'is-active':''} onClick={()=>shot({transition:value})}>{value==='cut'?t("直接切换"):t("淡入淡出")}</button>)}</div></Field>
+            <Field label={t("镜头转场")}><SegmentedControl fullWidth label={t("镜头转场")} value={selectedShot.transition} onChange={value=>shot({transition:value})} options={[{value:'cut',label:t("直接切换")},{value:'fade',label:t("淡入淡出")}]}/></Field>
           </div>
         </section>
         <section className="vs-prop-group">
@@ -73,7 +74,7 @@ export function PropertiesPanel({project,controller,selectedShot,selectedAsset,a
           <Field label={t("横向位置")}><input type="range" min="0" max="100" step="1" value={selectedShot.params.imageX} onChange={e=>params({imageX:Number(e.target.value)})}/></Field>
           <Field label={t("纵向位置")}><input type="range" min="0" max="100" step="1" value={selectedShot.params.imageY} onChange={e=>params({imageY:Number(e.target.value)})}/></Field>
           <Field label={t("图片缩放")}><input type="range" min="0.1" max="3" step="0.05" value={selectedShot.params.imageScale} onChange={e=>params({imageScale:Number(e.target.value)})}/></Field>
-          <Field label={t("图片适应")}><div className="vs-segmented" role="radiogroup" aria-label={t("图片适应")}>{(['contain','cover'] as const).map(value=><button type="button" role="radio" key={value} aria-checked={selectedShot.params.imageFit===value} className={selectedShot.params.imageFit===value?'is-active':''} onClick={()=>params({imageFit:value})}>{value==='contain'?t("完整展示"):t("填满区域")}</button>)}</div></Field>
+          <Field label={t("图片适应")}><SegmentedControl fullWidth label={t("图片适应")} value={selectedShot.params.imageFit} onChange={value=>params({imageFit:value})} options={[{value:'contain',label:t("完整展示")},{value:'cover',label:t("填满区域")}]}/></Field>
         </Fold>
         <VideoClipEditor controller={controller} project={project} shot={selectedShot} assetUrl={assetUrl}/>
         <section className="vs-bindings">

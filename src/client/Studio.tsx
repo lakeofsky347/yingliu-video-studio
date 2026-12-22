@@ -21,7 +21,7 @@ import { TaskPanel, HistoryPanel } from './TaskPanel.tsx';
 import { SourceEditor } from './SourceEditor.tsx';
 import { VideoStudioIcon } from './VideoStudioIcon.tsx';
 import { Button, Icon, IconButton } from './icons.tsx';
-import { ConfirmationScope, ConfirmHost, Toasts, useCancelConfirmation, useConfirmAction } from './Feedback.tsx';
+import { ConfirmationScope, ConfirmHost, PopoverHost, Toasts, useCancelConfirmation, useConfirmAction } from './Feedback.tsx';
 import { createToastStore } from './toast-store.ts';
 import { AssetsPanel } from './AssetsPanel.tsx';
 import { PropertiesPanel } from './PropertiesPanel.tsx';
@@ -323,6 +323,7 @@ function StudioContent({controller,currentSessionId,onOpenSession,sessions=[],se
       <li><span>{t("删除选中镜头 / 解除资产关联")}</span><span><kbd>Delete</kbd></span></li>
       <li><span>{t("收起大预览")}</span><span><kbd>Esc</kbd></span></li>
     </ul></Dialog>}
+    <PopoverHost/>
     <ConfirmHost/>
     <Toasts store={toasts}/>
   </main>;

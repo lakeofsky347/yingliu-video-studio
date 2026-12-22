@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import type { Shot } from '../shared/types.ts';
 import { t, useLocale } from './i18n.ts';
 import { Icon } from './icons.tsx';
@@ -13,9 +13,10 @@ interface ClipDrag {
   y:number;
   moved:boolean;
 }
+const reducedMotion=()=>typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches;
 /**
  * Proportional shot timeline. Clip widths follow duration, the playhead tracks the monitor without
- * re-rendering React, and clips reorder by drag (with an insertion marker) or Alt+←/→.
+ * re-rendering React, and clips reorder by drag (with an insertion marker + FLIP reflow) or Alt+←/→.
  */
 export function Timeline({shots,fps,selectedId,locked,playhead,onSelect,onReorder,onAdd,onDelete}:{
   shots:Shot[];fps:number;selectedId:string|null;locked:boolean;playhead:Playhead;
@@ -24,6 +25,7 @@ export function Timeline({shots,fps,selectedId,locked,playhead,onSelect,onReorde
   useLocale();
   const scroll=useRef<HTMLDivElement>(null),track=useRef<HTMLDivElement>(null),ruler=useRef<HTMLDivElement>(null),head=useRef<HTMLDivElement>(null),clips=useRef<(HTMLElement|null)[]>([]);
   const drag=useRef<ClipDrag|null>(null),scrollAnimation=useRef(0),suppressClick=useRef(false);
+  const previousLeft=useRef(new Map<string,number>());
   const [dragging,setDragging]=useState<string|null>(null),[dropIndex,setDropIndex]=useState<number|null>(null);
   const total=shots.reduce((sum,shot)=>sum+shot.durationFrames,0);
   const starts:number[]=[];shots.reduce((at,shot)=>{starts.push(at);return at+shot.durationFrames;},0);
@@ -36,6 +38,25 @@ export function Timeline({shots,fps,selectedId,locked,playhead,onSelect,onReorde
     return `${String(mins).padStart(2,'0')}:${String(rem).padStart(2,'0')}`;
   });
   useEffect(()=>()=>cancelAnimationFrame(scrollAnimation.current),[]);
+  // FLIP animation when clips reorder so neighboring shots glide smoothly into place.
+  useLayoutEffect(()=>{
+    const prev=previousLeft.current;
+    const next=new Map<string,number>();
+    const animate=!reducedMotion();
+    shots.forEach((shot,index)=>{
+      const el=clips.current[index];if(!el)return;
+      const cur=el.offsetLeft;
+      next.set(shot.id,cur);
+      const old=prev.get(shot.id);
+      if(animate&&old!==undefined&&Math.abs(old-cur)>1){
+        el.animate?.(
+          [{transform:`translateX(${old-cur}px)`},{transform:'translateX(0px)'}],
+          {duration:220,easing:'cubic-bezier(0.22, 1, 0.36, 1)'},
+        );
+      }
+    });
+    previousLeft.current=next;
+  },[shots.map(shot=>shot.id).join(',')]);
   // Use the same clip geometry for the playhead and ruler, including minimum clip widths.
   useEffect(()=>{
     const position=(frame:number)=>{
