@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import type { ProviderGroup, RpcResult, StudioSnapshot, VideoProject, TtsSettings, SessionBinding, VideoStyle } from '../shared/types.ts';
+import type { CanvasAgentPresence } from '../shared/canvas-types.ts';
 import type { HostContext, SessionDirectoryRow } from './platform.ts';
 import { StudioService,speechPreflightFailure } from './service.ts';
 import { modelSecrets } from './platform.ts';
@@ -17,7 +18,7 @@ import {DIRECTOR_RULES,DIRECTOR_RULESET_VERSION,validateDirectorPlan,compileDire
 
 import {readDirectorDocument} from '../director/document.ts';
 
-export interface StudioFocus { shotId?:string; frame?:number }
+export interface StudioFocus { shotId?:string; frame?:number; nodeId?:string }
 export type ProjectLocation = import('../shared/types.ts').ProjectLocation;
 interface HubIndex { version:2; selected?:string; projects:ProjectLocation[]; bindings:Record<string,SessionBinding> }
 export interface ProjectRouting {callerSessionId?:string;ownerSessionId?:string;routingSource:'explicit-project'|'session-binding'|'subagent-ancestor'|'selected-project'}
@@ -49,6 +50,7 @@ export class ProjectHub {
   private ttsConfigured?:boolean;
   private styles:VideoStyle[]=[];
   private styleWrites:Promise<void>=Promise.resolve();
+  private agentPresence=new Map<string,{projectId:string;presence:CanvasAgentPresence;expiresAt:number}>();
   private recovery:Promise<void>;
   constructor(private ctx:HostContext,config:{baseDirectory?:string}={}){
     this.baseDirectory=resolve(config.baseDirectory??process.env.DSH_VIDEO_PROJECTS??join(homedir(),'Documents','DSHVideoProjects'));
@@ -273,6 +275,23 @@ export class ProjectHub {
     if(this.selectedSession===sessionId&&!this.index.bindings[sessionId]?.relatedProjectIds.includes(projectId))this.selectedSession=undefined;
   }
   private async selectProject(projectId:string,sessionId?:string){await this.updateIndex(index=>{index.selected=projectId;});this.selectedSession=sessionId;this.focus=undefined;}
+  private touchAgentPresence(projectId:string,sessionId:string,status:string,nodeIds:string[]=[]):void{
+    const now=Date.now();
+    this.agentPresence.set(`${projectId}:${sessionId}`,{
+      projectId,
+      expiresAt:now+45_000,
+      presence:{sessionId,label:sessionId.slice(0,8),role:'agent',nodeIds:nodeIds.filter(Boolean),status,updatedAt:new Date(now).toISOString()},
+    });
+  }
+  private activeAgentsFor(projectId:string|undefined):CanvasAgentPresence[]{
+    if(!projectId)return [];
+    const now=Date.now(),list:CanvasAgentPresence[]=[];
+    for(const [key,entry] of this.agentPresence.entries()){
+      if(entry.expiresAt<=now){this.agentPresence.delete(key);continue;}
+      if(entry.projectId===projectId)list.push(entry.presence);
+    }
+    return list;
+  }
   private async decorate(service:StudioService,sessionId?:string):Promise<HubSnapshot>{
     const snapshot=await service.snapshot();
     const selected=snapshot.project?.id===this.index.selected;
@@ -280,7 +299,7 @@ export class ProjectHub {
     const currentSessionIds=relatedSessionIds.filter(id=>this.index.bindings[id]!.currentProjectId===snapshot.project?.id);
     const linked=(id:string|undefined)=>id&&relatedSessionIds.includes(id)?id:undefined;
     const activeSession=linked(sessionId)??linked(selected?this.selectedSession:undefined);
-    return {...snapshot,providers:this.providers,tts:this.tts??snapshot.tts,ttsConfigured:this.ttsConfigured??snapshot.ttsConfigured,sessionId:activeSession,relatedSessionIds,currentSessionIds,bindings:structuredClone(this.index.bindings),focus:selected?this.focus:undefined,projects:structuredClone(this.index.projects.filter(item=>!item.archived)),recent:snapshot.recent.filter(item=>!this.index.projects.find(entry=>entry.id===item.id)?.archived),styles:structuredClone(this.styles)};
+    return {...snapshot,providers:this.providers,tts:this.tts??snapshot.tts,ttsConfigured:this.ttsConfigured??snapshot.ttsConfigured,sessionId:activeSession,relatedSessionIds,currentSessionIds,bindings:structuredClone(this.index.bindings),focus:selected?this.focus:undefined,projects:structuredClone(this.index.projects.filter(item=>!item.archived)),recent:snapshot.recent.filter(item=>!this.index.projects.find(entry=>entry.id===item.id)?.archived),styles:structuredClone(this.styles),activeAgents:this.activeAgentsFor(snapshot.project?.id)};
   }
   /** Directory-only routing metadata also works before a project is created. */
   async sessionRouting(sessionId:string,signal?:AbortSignal):Promise<{projectId?:string;routing:ProjectRouting;requiresRevision:boolean}>{
@@ -518,10 +537,19 @@ export class ProjectHub {
       if(endpoint==='focus'){
         const snapshot=await service.snapshot();if(!snapshot.project)throw new Error('请先创建视频工程');
         await this.selectProject(snapshot.project.id,sessionId&&this.index.bindings[sessionId]?.relatedProjectIds.includes(snapshot.project.id)?sessionId:undefined);
-        this.focus={...(typeof data.shotId==='string'?{shotId:data.shotId}:{}),...(typeof data.frame==='number'?{frame:Math.max(0,Math.floor(data.frame))}:{})};
+        this.focus={...(typeof data.shotId==='string'?{shotId:data.shotId}:{}),...(typeof data.frame==='number'?{frame:Math.max(0,Math.floor(data.frame))}:{}),...(typeof data.nodeId==='string'?{nodeId:data.nodeId}:{})};
         return {ok:true,value:await this.decorate(service,sessionId)};
       }
       const result=await service.rpc(endpoint,endpoint.startsWith('review.')||endpoint==='project.pack'||endpoint==='previz.render'?{...data,signal:context.signal}:data,context.callerSessionId);if(!result.ok)return result;
+      if(endpoint==='canvas.inspect')return result;
+      if(endpoint==='canvas.mutate'||endpoint==='canvas.layout'){
+        const meta=result.value as {focusNodeId?:string;revision?:number};
+        const projectId=(await service.snapshot()).project?.id;
+        if(projectId&&context.callerSessionId)this.touchAgentPresence(projectId,context.callerSessionId,endpoint==='canvas.layout'?'整理画布':'编辑画布',meta.focusNodeId?[meta.focusNodeId]:[]);
+        const decorated=await this.decorate(service,sessionId);
+        await this.remember(decorated);
+        return {ok:true,value:{...decorated,focusNodeId:meta.focusNodeId}};
+      }
       if(['source','inspect','thumbnails','history','tasks','jobs','quality.check','quality.last','review.frames','review.cuts','subtitles.export','project.pack'].includes(endpoint))return result;
       if(endpoint==='previz.get'||endpoint==='previz.cancel')return result;
       if(endpoint.startsWith('director.document.')||endpoint.startsWith('previz.')){await this.remember(await service.snapshot());return result;}

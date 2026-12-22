@@ -7,6 +7,14 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { sessionDirectory, sessionTarget, type HostSessionList, type HostWorkspaceList, type Observable, type SessionTarget } from './session-host-adapter.ts';
 import {assertClientContract} from '../shared/host-contract.ts';
 import {setLocale,useLocale,systemMessage,t as uiText} from './i18n.ts';
+import {defaultCanvasRegistry} from './canvas/registry.ts';
+import {registerBuiltinCanvasPacks} from './canvas/packs/index.ts';
+
+declare global {
+  // Expose the live registry so third-party DSH plugins can register custom canvas packs.
+  // eslint-disable-next-line no-var
+  var __YINGLIU_CANVAS_REGISTRY__: typeof defaultCanvasRegistry | undefined;
+}
 
 type RecordValue=Record<string,unknown>;
 function object(value:unknown):RecordValue{return value!==null&&typeof value==='object'&&!Array.isArray(value)?value as RecordValue:{};}
@@ -38,6 +46,8 @@ const entryCopy={
 export const inject=['slots','locale','connection','theme','layout','uiWorkspace','sessions','workspaces'];
 export function apply(ctx:ClientContext):void {
   assertClientContract(ctx);
+  registerBuiltinCanvasPacks(defaultCanvasRegistry);
+  globalThis.__YINGLIU_CANVAS_REGISTRY__=defaultCanvasRegistry;
   const abort=new AbortController();
   const controller=new StudioController(new RpcStudioApi(ctx.connection.rpc,abort.signal));
   let directEntry=false;
@@ -54,7 +64,7 @@ export function apply(ctx:ClientContext):void {
   },'video-studio: explicit navigation entry');
   ctx.effect(()=>()=>{void controller.dispose().finally(()=>abort.abort());},'video-studio: plugin lifetime');
   ctx.effect(()=>{const flush=()=>{controller.persistDrafts();void controller.flush();};window.addEventListener('pagehide',flush);window.addEventListener('blur',flush);return()=>{window.removeEventListener('pagehide',flush);window.removeEventListener('blur',flush);};},'video-studio: save on leaving');
-  ctx.effect(()=>ctx.locale.register('video-studio',{zh:{...entryCopy.zh,panel:'映流 · 视频工作台',project:'视频工程',update:'更新视频',inspect:'检查镜头与帧',render:'渲染视频',audio:'制作音频',preparing:'准备调用',running:'正在执行',submitted:'已提交后台任务',complete:'已完成',failed:'执行失败',open:'打开工作台',frame:'查看指定帧',return:'返回会话',details:'查看调用记录'},en:{...entryCopy.en,panel:'Video Studio',project:'Video project',update:'Update video',inspect:'Inspect shots and frames',render:'Render video',audio:'Produce audio',preparing:'Preparing',running:'Running',submitted:'Submitted to background job',complete:'Completed',failed:'Failed',open:'Open studio',frame:'View frame',return:'Return to session',details:'Call details'}}),'video-studio: copy');
+  ctx.effect(()=>ctx.locale.register('video-studio',{zh:{...entryCopy.zh,panel:'映流 · 视频工作台',project:'视频工程',update:'更新视频',inspect:'检查镜头与帧',render:'渲染视频',audio:'制作音频',canvas:'无限画布',locateNode:'定位画布节点',preparing:'准备调用',running:'正在执行',submitted:'已提交后台任务',complete:'已完成',failed:'执行失败',open:'打开工作台',frame:'查看指定帧',return:'返回会话',details:'查看调用记录'},en:{...entryCopy.en,panel:'Video Studio',project:'Video project',update:'Update video',inspect:'Inspect shots and frames',render:'Render video',audio:'Produce audio',canvas:'Infinite canvas',locateNode:'Locate canvas node',preparing:'Preparing',running:'Running',submitted:'Submitted to background job',complete:'Completed',failed:'Failed',open:'Open studio',frame:'View frame',return:'Return to session',details:'Call details'}}),'video-studio: copy');
   const t=ctx.locale.bind('video-studio');
   const syncLocale=()=>setLocale(ctx.locale.getSnapshot?.().active??t('language'));
   syncLocale();
@@ -102,18 +112,19 @@ export function apply(ctx:ClientContext):void {
     const inspection=object(meta.inspection),inspectionFrame=object(inspection.frame);
     const projectId=typeof meta.projectId==='string'?meta.projectId:typeof args.projectId==='string'?args.projectId:undefined;
     const shotId=typeof meta.shotId==='string'?meta.shotId:typeof inspectionFrame.shotId==='string'?inspectionFrame.shotId:typeof args.shotId==='string'?args.shotId:undefined;
+    const focusNodeId=typeof meta.focusNodeId==='string'?meta.focusNodeId:undefined;
     const frame=typeof meta.frame==='number'?meta.frame:typeof inspectionFrame.frame==='number'?inspectionFrame.frame:typeof args.frame==='number'?args.frame:undefined;
     const linkedSession=typeof meta.callerSessionId==='string'?meta.callerSessionId:typeof meta.sessionId==='string'?meta.sessionId:sessionId;
-    const title=t(({video_project:'project',video_update:'update',video_inspect:'inspect',video_render:'render',video_audio:'audio'} as Record<string,string>)[toolName]??'project');
+    const title=t(({video_project:'project',video_update:'update',video_inspect:'inspect',video_render:'render',video_audio:'audio',video_canvas:'canvas'} as Record<string,string>)[toolName]??'project');
     const state=t(phase==='preparing'?'preparing':phase==='start'?'running':block.isError?'failed':meta.status==='running'&&typeof meta.jobId==='string'?'submitted':'complete');
-    const open=async()=>{if(!projectId)return;try{await controller.focusProject(projectId,{shotId,frame,sessionId:linkedSession});directEntry=ctx.layout.panelInfo.getSnapshot().activePanelId!=='video-studio';ctx.layout.selectPanel('video-studio');setError('');}catch(cause){directEntry=false;setError(cause instanceof Error?cause.message:String(cause));}};
+    const open=async(nodeId?:string)=>{if(!projectId)return;try{await controller.focusProject(projectId,{shotId,frame,nodeId,sessionId:linkedSession});directEntry=ctx.layout.panelInfo.getSnapshot().activePanelId!=='video-studio';ctx.layout.selectPanel('video-studio');setError('');}catch(cause){directEntry=false;setError(cause instanceof Error?cause.message:String(cause));}};
     const returnToSession=()=>{try{ctx.uiWorkspace.openSession(sessionTarget(linkedSession,ctx.sessions.list.getSnapshot(),value=>ctx.sessions.subagentAddress(value)));setError('');}catch(cause){setError(cause instanceof Error?cause.message:String(cause));}};
     return <section data-video-tool={toolName} data-video-project={projectId} data-video-caller-session={linkedSession} data-video-owner-session={typeof meta.ownerSessionId==='string'?meta.ownerSessionId:undefined} className="vs-toolcard">
       <div className="vs-toolcard-title"><strong>{title}</strong><small>{state}</small></div>
       {typeof meta.title==='string'&&<p>{meta.title} · v{String(meta.revision??'')}</p>}
       {typeof meta.jobId==='string'&&<p>Job · {meta.jobId}</p>}
       {meta.routingSource==='subagent-ancestor'&&<p>{uiText('子代理 / 团队调用 · 使用上级会话影片')}</p>}
-      {projectId&&<div className="vs-toolcard-actions"><button type="button" onClick={()=>void open()}>{frame===undefined?t('open'):t('frame')+(frame===undefined?'':` · ${frame}`)}</button><button type="button" onClick={returnToSession}>{t('return')}</button></div>}
+      {projectId&&<div className="vs-toolcard-actions"><button type="button" onClick={()=>void open()}>{frame===undefined?t('open'):t('frame')+(frame===undefined?'':` · ${frame}`)}</button>{focusNodeId&&<button type="button" onClick={()=>void open(focusNodeId)}>{t('locateNode')}</button>}<button type="button" onClick={returnToSession}>{t('return')}</button></div>}
       {error&&<p role="alert">{systemMessage(error)}</p>}
       <details className="vs-toolcard-details"><summary>{t('details')}</summary><pre>{(block.content??[]).map(content=>content.text??'').join('\n')||JSON.stringify(args,null,2)}</pre></details>
     </section>;
@@ -142,7 +153,7 @@ export function apply(ctx:ClientContext):void {
     scope.slots.inject('sidebar.right.pane.tab',()=>scope.slots.register({name:'sidebar.right.pane.tab',key:dockId,locale:'video-studio'},DockStudio));
     scope.slots.inject('conversation.session.header.utilities',()=>scope.slots.register({name:'conversation.session.header.utilities',id:dockId,order:35,locale:'video-studio'},OpenDock));
   });
-  ctx.slots.inject('tool.call.toolview',function*(){for(const key of ['video_project','video_update','video_inspect','video_render','video_audio'])yield ctx.slots.register({name:'tool.call.toolview',key,locale:'video-studio'},VideoCard);});
+  ctx.slots.inject('tool.call.toolview',function*(){for(const key of ['video_project','video_update','video_inspect','video_render','video_audio','video_canvas'])yield ctx.slots.register({name:'tool.call.toolview',key,locale:'video-studio'},VideoCard);});
   ctx.effect(()=>ctx.on('connection/reset',()=>{void controller.load();}),'video-studio: reconnect');
   void controller.load();
 }

@@ -15,6 +15,7 @@ export function apply(ctx:HostContext,config:{baseDirectory?:string}={}):void{
     'director.document.get','director.document.save','director.document.approve','quality.check','quality.last','audio.sfx','thumbnails','review.frames','review.cuts','subtitles.export','project.pack','project.unpack','timeline.exchange',
     'production.set','director.rules','director.validate','director.compile','director.patch',
     'previz.get','previz.render','previz.approve','previz.cancel',
+    'canvas.inspect','canvas.mutate','canvas.layout',
     'media.capabilities','media.generate','media.authorize-upload','media.batch','media.list','media.get','media.cancel','media.pause','media.retry','media.apply','video.clip.save','video.clip.remove','video.clip.extract',
     'workflows.run','workflows.list','workflows.get','workflows.preview','workflows.pause','workflows.retry','workflows.apply']){
     const method=`video-studio/${endpoint}`;

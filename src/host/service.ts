@@ -4,7 +4,9 @@ import {readFile,mkdir,readdir,rename,open,rm} from 'node:fs/promises';
 import {resolve,join,relative,isAbsolute} from 'node:path';
 import {homedir} from 'node:os';
 import {createProject,compileSpec,defaultSceneSource,updateShot,updateTarget,validateProject,reorderShots} from '../core/index.ts';
-import {isLayoutOnlyProjectDiff} from '../core/canvas.ts';
+import {applyCanvasToProject,demoteShotToDraftNode,isLayoutOnlyProjectDiff,promoteDraftShotToSequence,reconcileCanvasWithProject} from '../core/canvas.ts';
+import {alignNodes,autoArrangeCanvas} from '../client/canvas/snap.ts';
+import type {CanvasEdgeRecord,CanvasFrameRecord,CanvasNodeRecord} from '../shared/canvas-types.ts';
 import {formatAss,formatSrt,projectSubtitles} from '../core/subtitles.ts';
 import type {VideoProject,StudioSnapshot,TaskState,TimelineExchangeRecord,EnvironmentSettings,ProviderGroup,RpcResult,SceneSource,Shot,ModelRoute,TtsSettings,AudioClip,VideoClip} from '../shared/types.ts';
 import type {HostContext} from './platform.ts';
@@ -838,6 +840,157 @@ export class StudioService {
           return {ok:true,value:{revision:project.revision,path:file}};
         }
         case 'thumbnails':{this.assertRevision(data,true);const {root,project}=this.required();const frames=await this.renderer.thumbnails(root,project,this.settings,data.frames);return {ok:true,value:{projectId:project.id,revision:project.revision,frames}};}
+        case 'canvas.inspect':{
+          const {project}=this.required();
+          const canvas=reconcileCanvasWithProject(project);
+          const offset=typeof data.offset==='number'&&Number.isFinite(data.offset)?Math.max(0,Math.floor(data.offset)):0;
+          const limit=typeof data.limit==='number'&&Number.isFinite(data.limit)?Math.min(60,Math.max(1,Math.floor(data.limit))):30;
+          const nodes=canvas.nodes.slice(offset,offset+limit);
+          const nextOffset=offset+nodes.length<canvas.nodes.length?offset+nodes.length:null;
+          return {ok:true,value:{projectId:project.id,revision:project.revision,offset,limit,totalNodes:canvas.nodes.length,nextOffset,nodes,edges:canvas.edges,frames:canvas.frames,sequenceNodeId:canvas.sequenceNodeId,viewport:canvas.viewport}};
+        }
+        case 'canvas.mutate':{
+          this.assertIdle();
+          this.assertRevision(data,true);
+          const {project}=this.required();
+          let nextProject=structuredClone(project);
+          let focusNodeId:string|undefined;
+          if(typeof data.promoteDraftNodeId==='string'){
+            nextProject=promoteDraftShotToSequence(nextProject,data.promoteDraftNodeId);
+            focusNodeId=nextProject.shotOrder.at(-1);
+          }
+          if(typeof data.demoteShotId==='string'){
+            nextProject=demoteShotToDraftNode(nextProject,data.demoteShotId);
+            focusNodeId=reconcileCanvasWithProject(nextProject).nodes.find(n=>n.type==='storyboard/draft-shot')?.id;
+          }
+          const canvas=reconcileCanvasWithProject(nextProject);
+          if(Array.isArray(data.removeNodeIds)){
+            const remove=new Set(data.removeNodeIds.filter((id:unknown):id is string=>typeof id==='string'));
+            // Guard: only plugin/draft/note nodes can be removed directly via canvas.mutate.
+            for(const id of remove){
+              if(nextProject.shots.some(s=>s.id===id)||nextProject.assets.some(a=>a.id===id)||id===canvas.sequenceNodeId){
+                throw new Error('镜头、资产与成片输出节点请使用专用命令删除或移至草稿区');
+              }
+            }
+            canvas.nodes=canvas.nodes.filter(n=>!remove.has(n.id));
+            canvas.edges=canvas.edges.filter(e=>!remove.has(e.fromNode)&&!remove.has(e.toNode));
+          }
+          if(Array.isArray(data.upsertNodes)){
+            for(const raw of data.upsertNodes){
+              if(!raw||typeof raw!=='object')continue;
+              const node=raw as Partial<CanvasNodeRecord>;
+              if(typeof node.id!=='string'||!node.id.trim()||typeof node.type!=='string'||!node.type.trim())continue;
+              const existingIdx=canvas.nodes.findIndex(n=>n.id===node.id);
+              const existing=existingIdx>=0?canvas.nodes[existingIdx]!:undefined;
+              const isSystemBacked=!!existing&&(nextProject.shots.some(s=>s.id===existing.id)||nextProject.assets.some(a=>a.id===existing.id)||existing.id===canvas.sequenceNodeId);
+              const merged:CanvasNodeRecord=existing?{
+                ...existing,
+                ...node,
+                ...(isSystemBacked?{type:existing.type,refId:existing.refId}:{}),
+                data:{...existing.data,...(node.data&&typeof node.data==='object'?node.data:{})},
+              }:{
+                id:node.id,
+                type:node.type,
+                x:typeof node.x==='number'&&Number.isFinite(node.x)?node.x:240,
+                y:typeof node.y==='number'&&Number.isFinite(node.y)?node.y:240,
+                width:typeof node.width==='number'&&Number.isFinite(node.width)?Math.max(120,node.width):240,
+                height:typeof node.height==='number'&&Number.isFinite(node.height)?Math.max(80,node.height):156,
+                ...(node.frameId?{frameId:node.frameId}:{}),
+                ...(node.refId?{refId:node.refId}:{}),
+                data:node.data&&typeof node.data==='object'?node.data:{},
+              };
+              if(existingIdx>=0)canvas.nodes[existingIdx]=merged;
+              else canvas.nodes.push(merged);
+              focusNodeId=merged.id;
+            }
+          }
+          if(Array.isArray(data.removeEdgeIds)){
+            const remove=new Set(data.removeEdgeIds.filter((id:unknown):id is string=>typeof id==='string'));
+            canvas.edges=canvas.edges.filter(e=>!remove.has(e.id));
+          }
+          if(Array.isArray(data.upsertEdges)){
+            for(const raw of data.upsertEdges){
+              if(!raw||typeof raw!=='object')continue;
+              const edge=raw as Partial<CanvasEdgeRecord>;
+              if(typeof edge.fromNode!=='string'||typeof edge.toNode!=='string')continue;
+              const id=typeof edge.id==='string'&&edge.id?edge.id:`edge-${edge.fromNode}-${edge.toNode}-${randomUUID().slice(0,8)}`;
+              const record:CanvasEdgeRecord={
+                id,fromNode:edge.fromNode,fromPort:typeof edge.fromPort==='string'?edge.fromPort:'out',
+                toNode:edge.toNode,toPort:typeof edge.toPort==='string'?edge.toPort:'in',
+                kind:edge.kind??'any',...(edge.role?{role:edge.role}:{}),
+              };
+              const idx=canvas.edges.findIndex(e=>e.id===id);
+              if(idx>=0)canvas.edges[idx]=record;else canvas.edges.push(record);
+            }
+          }
+          if(Array.isArray(data.removeFrameIds)){
+            const remove=new Set(data.removeFrameIds.filter((id:unknown):id is string=>typeof id==='string'));
+            canvas.frames=canvas.frames.filter(f=>!remove.has(f.id));
+            canvas.nodes=canvas.nodes.map(n=>n.frameId&&remove.has(n.frameId)?{...n,frameId:undefined}:n);
+          }
+          if(Array.isArray(data.upsertFrames)){
+            for(const raw of data.upsertFrames){
+              if(!raw||typeof raw!=='object')continue;
+              const frame=raw as Partial<CanvasFrameRecord>;
+              if(typeof frame.id!=='string'||!frame.id.trim())continue;
+              const idx=canvas.frames.findIndex(f=>f.id===frame.id);
+              const merged:CanvasFrameRecord=idx>=0?{...canvas.frames[idx]!,...frame}:{
+                id:frame.id,title:typeof frame.title==='string'?frame.title:'分组',
+                x:typeof frame.x==='number'?frame.x:0,y:typeof frame.y==='number'?frame.y:0,
+                width:typeof frame.width==='number'?Math.max(120,frame.width):360,
+                height:typeof frame.height==='number'?Math.max(100,frame.height):260,
+                color:frame.color??'neutral',
+              };
+              if(idx>=0)canvas.frames[idx]=merged;else canvas.frames.push(merged);
+              if(!focusNodeId)focusNodeId=merged.id;
+            }
+          }
+          const updated=applyCanvasToProject(nextProject,canvas,{syncSequence:false,syncBindings:false});
+          this.assertPublicProjectUpdate(project,updated);
+          const layoutOnly=isLayoutOnlyProjectDiff(project,updated);
+          await this.persist({...updated,outputs:project.outputs},{},'智能体更新画布',layoutOnly?'canvas-layout':undefined,{skipPreviewRefresh:layoutOnly});
+          return {ok:true,value:{focusNodeId,revision:this.required().project.revision}};
+        }
+        case 'canvas.layout':{
+          this.assertIdle();
+          this.assertRevision(data,true);
+          const {project}=this.required();
+          const canvas=reconcileCanvasWithProject(project);
+          const action=String(data.action??'arrange');
+          let nextCanvas=canvas;
+          let focusNodeId:string|undefined;
+          if(action==='arrange'){
+            nextCanvas=autoArrangeCanvas(canvas,project.shotOrder);
+            focusNodeId=project.shotOrder[0]??canvas.nodes[0]?.id;
+          }else if(action==='align'){
+            const mode=String(data.mode??'top') as Parameters<typeof alignNodes>[2];
+            const nodeIds=Array.isArray(data.nodeIds)?data.nodeIds.filter((id:unknown):id is string=>typeof id==='string'):[];
+            if(nodeIds.length<2)throw new Error('对齐至少需要 2 个节点');
+            const moved=alignNodes(canvas.nodes,new Set(nodeIds),mode);
+            nextCanvas={...canvas,nodes:canvas.nodes.map(n=>moved[n.id]?{...n,x:moved[n.id]!.x,y:moved[n.id]!.y}:n)};
+            focusNodeId=nodeIds[0];
+          }else if(action==='group'){
+            const nodeIds=Array.isArray(data.nodeIds)?data.nodeIds.filter((id:unknown):id is string=>typeof id==='string'):[];
+            const chosen=canvas.nodes.filter(n=>nodeIds.includes(n.id));
+            if(!chosen.length)throw new Error('请指定至少 1 个要分组的节点');
+            const pad=32;
+            const minX=Math.min(...chosen.map(n=>n.x))-pad;
+            const minY=Math.min(...chosen.map(n=>n.y))-pad-16;
+            const maxX=Math.max(...chosen.map(n=>n.x+n.width))+pad;
+            const maxY=Math.max(...chosen.map(n=>n.y+n.height))+pad;
+            const frameId=`frame-${randomUUID().slice(0,8)}`;
+            const frame:CanvasFrameRecord={id:frameId,title:typeof data.title==='string'&&data.title.trim()?data.title.trim():'分组',x:minX,y:minY,width:maxX-minX,height:maxY-minY,color:(data.color as CanvasFrameRecord['color'])??'blue'};
+            nextCanvas={
+              ...canvas,
+              frames:[...canvas.frames,frame],
+              nodes:canvas.nodes.map(n=>nodeIds.includes(n.id)?{...n,frameId}:n),
+            };
+            focusNodeId=frameId;
+          }else throw new Error('未知画布布局操作');
+          const updated=applyCanvasToProject(structuredClone(project),nextCanvas,{syncSequence:false,syncBindings:false});
+          await this.persist({...updated,outputs:project.outputs},{},'整理画布布局','canvas-layout',{skipPreviewRefresh:true});
+          return {ok:true,value:{focusNodeId,revision:this.required().project.revision}};
+        }
         case 'source':{const {root,project}=this.required();const shot=project.shots.find(s=>s.id===data.shotId);if(!shot)throw new Error('镜头已不存在');return {ok:true,value:await this.store.readSource(root,shot)};}
         case 'saveSource':{this.assertIdle();const {root,project}=this.required();const shot=project.shots.find(s=>s.id===data.shotId);if(!shot)throw new Error('镜头已不存在');const source=parseSceneSource(JSON.stringify(data.source));await this.persist(project,{[shot.id]:source},'保存镜头源码');if(data.check!==false)await this.start('preview',async signal=>{const checked=await this.renderer.check(root,this.required().project,this.settings,signal);if(!checked.ok)throw renderCheckError(checked);await this.store.markSourceGood(root,shot);},shot.id,this.recordedRequest('preview',data));break;}
         case 'restoreSource':{this.assertIdle();const {root,project}=this.required();const shot=project.shots.find(s=>s.id===data.shotId);if(!shot)throw new Error('镜头已不存在');const source=await this.store.restorationSource(root,shot);await this.persist(project,{[shot.id]:source},'恢复镜头源码');break;}

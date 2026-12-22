@@ -120,7 +120,7 @@ export interface StudioSnapshot {
   project:VideoProject|null; root:string|null; task:TaskState|null;
   previewUrl:string|null; previewRevision:number|null; assetBaseUrl?:string|null; providers:ProviderGroup[];
   environment:EnvironmentInfo; recent:{path:string;title:string;id:string}[];
-  sessionId?:string;focus?:{shotId?:string;frame?:number};audioUrl?:string|null;tts?:TtsSettings;ttsConfigured?:boolean;
+  sessionId?:string;focus?:{shotId?:string;frame?:number;nodeId?:string};audioUrl?:string|null;tts?:TtsSettings;ttsConfigured?:boolean;
   projects?:ProjectLocation[];history?:ProjectHistory;
   bindings?:SessionBindings;relatedSessionIds?:string[];currentSessionIds?:string[];
   routing?:{callerSessionId?:string;ownerSessionId?:string;routingSource:string};

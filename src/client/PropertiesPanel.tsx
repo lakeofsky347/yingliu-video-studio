@@ -46,10 +46,8 @@ export function PropertiesPanel({project,controller,selectedShot,selectedAsset,a
       {selectedShot?<>
         <section className="vs-prop-group">
           <Field label={t("镜头标题")}><input value={selectedShot.title} onChange={e=>shot({title:e.target.value})}/></Field>
-          <div className="vs-field-pair">
-            <Field label={t("时长（秒）")}><NumberField value={Number((selectedShot.durationFrames/fps).toFixed(2))} min={0.05} step={0.1} label={t("时长（秒）")} onCommit={n=>shot({durationFrames:Math.max(1,Math.round(n*fps))})}/></Field>
-            <Field label={t("镜头转场")}><SegmentedControl fullWidth label={t("镜头转场")} value={selectedShot.transition} onChange={value=>shot({transition:value})} options={[{value:'cut',label:t("直接切换")},{value:'fade',label:t("淡入淡出")}]}/></Field>
-          </div>
+          <Field label={t("时长（秒）")}><NumberField value={Number((selectedShot.durationFrames/fps).toFixed(2))} min={0.05} step={0.1} label={t("时长（秒）")} onCommit={n=>shot({durationFrames:Math.max(1,Math.round(n*fps))})}/></Field>
+          <Field label={t("镜头转场")}><SegmentedControl fullWidth label={t("镜头转场")} value={selectedShot.transition} onChange={value=>shot({transition:value})} options={[{value:'cut',label:t("直接切换")},{value:'fade',label:t("淡入淡出")}]}/></Field>
         </section>
         <section className="vs-prop-group">
           <h3>{t("屏幕上的字")}</h3>

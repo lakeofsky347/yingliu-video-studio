@@ -72,3 +72,14 @@
 
 - `node --import tsx --test tests/studio-interaction.test.ts`：确认框、撤销、抽屉聚焦、空格播放、数字草稿、锁定提示、步进器、资产搜索、画布 Delete。
 - `node scripts/visual-harness.mjs <label>`：在 1440 / 1024 / 720 宽度和浅色 / 深色下挂载真实 `Studio` 与内存 API，截图输出到 `.local/visual-redesign/<label>/`。该脚本不随包发布。
+
+---
+
+## 7. v3.0 DSH 视觉对齐与插件式无限画布（`feat/plugin-infinite-canvas`）
+
+- **DSH 令牌直连**：`--vs-*` 全部映射到 DSH 原生令牌（`--dsw-*` / `--ds-*` / `--dsh-*`）并保留精确回退值，消除硬编码旧色调；停靠面板采用 `0.5px` 细线分割，浮层（菜单、弹出框、Toast、工具坞）采用无边框 `--dsw-elevation-*`。
+- **DSH 样式守卫（`tests/dsh-style-guard.test.ts`）**：所有 `50%` / `100%` / `999px` 圆角必须配对 `corner-shape: round`；字重不超过 `500`；所有 `:hover` 必须置于 `@media (hover: hover)` 内；禁用旧版暖米色/翡翠绿字面量。
+- **DSH 动效校准**：引入 `SegmentedControl` 滑动指示器、时间线 FLIP 排序动画、AI 流动虚线、Shimmer 与 Blur-reveal；顶中深色 Toast 偏移 `top: max(56px, var(--dsh-frame-top-clearance, 0px))` 以避开 50px 顶栏。
+- **插件式混合无限画布**：由 `src/client/canvas/InfiniteCanvas.tsx`（Canvas2D 点阵 + SVG 贝塞尔连线/对齐辅助线 + GPU 虚拟化 DOM 节点层）与 6 大内置节点包（`src/client/canvas/packs/`）构成；保留 `src/client/graph-adapter.ts` 仅用于兼容既有遗留测试。详见 [CANVAS-PLUGIN-SDK.md](./CANVAS-PLUGIN-SDK.md)。
+- **统一命令面板（`CommandPalette.tsx`）**：`⌘K` 聚合「用文字修改 / 添加节点 / 跳转定位 / 画布命令」四类操作。
+- **智能体空间协同**：`video_canvas` 会话工具与 `activeAgents` 在线协作标记（45s TTL），支持 `inspect` 分页、`mutate`（带 `expectedRevision` 冲突校验）和 `layout`（不触发多余预览重建）。

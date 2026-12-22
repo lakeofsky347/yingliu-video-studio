@@ -100,12 +100,16 @@ export class StudioController {
   }
   async showProjects():Promise<boolean>{await this.flush();if(this.dirty){this.update({error:this.state.error||'工程修改尚未保存，请先处理保存错误。'});return false;}this.update({workspaceView:'projects'});await this.refreshProjects();return true;}
   showStudio=():void=>this.update({workspaceView:'studio'});
-  async focusProject(project:string|{projectId?:string;path?:string;sessionId?:string;shotId?:string;frame?:number},focus:{shotId?:string;frame?:number;sessionId?:string}={}):Promise<void>{
+  async focusProject(project:string|{projectId?:string;path?:string;sessionId?:string;shotId?:string;frame?:number;nodeId?:string},focus:{shotId?:string;frame?:number;sessionId?:string;nodeId?:string}={}):Promise<void>{
     const payload=typeof project==='string'?{projectId:project,...focus}:project;
     if(!await this.action('focus',payload))throw new Error(this.state.error||'工程定位未完成');
     if(payload.projectId&&this.state.snapshot?.project?.id!==payload.projectId)throw new Error('工程定位未完成，请稍后重试');
-    const selected=payload.shotId??this.state.snapshot?.focus?.shotId;if(selected)this.select(selected);
-    const frame=payload.frame??this.state.snapshot?.focus?.frame;if(frame!==undefined)this.update({focusFrame:frame,focusSerial:this.state.focusSerial+1});
+    const selected=payload.nodeId??payload.shotId??this.state.snapshot?.focus?.nodeId??this.state.snapshot?.focus?.shotId;
+    if(selected)this.select(selected);
+    const frame=payload.frame??this.state.snapshot?.focus?.frame;
+    if(frame!==undefined||payload.nodeId||this.state.snapshot?.focus?.nodeId){
+      this.update({...(frame!==undefined?{focusFrame:frame}:{}),focusSerial:this.state.focusSerial+1});
+    }
     this.showStudio();
   }
   /** Relation edits never replace the visible film or flush unrelated source/parameter drafts. */

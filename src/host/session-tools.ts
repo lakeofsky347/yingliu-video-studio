@@ -247,7 +247,54 @@ export function createSessionTools(ctx:HostContext,hub:ProjectHub):ToolDefinitio
     defineTool({name:'video_quality',description:'读取当前工程的本地质检报告或执行检查。check 检查可测的画面/音频/字幕/时长等条件，last 读取上次报告；不替代人工完整审看、不批准候选、不调用视觉生成模型。',
       parameters:{projectId:projectParameter,action:{type:'string',enum:['check','last'],required:true},expectedRevision:{type:'integer'}},output,
       async execute(args,exec){const sessionId=owner(exec);exec.signal.throwIfAborted();if(!['check','last'].includes(args.action))throw new Error('质检操作无效');const located=await hub.resolveProject({...args,signal:exec.signal},sessionId);
-        const report=await hub.call('quality.'+args.action,{projectId:located.projectId,...(args.expectedRevision!==undefined?{expectedRevision:args.expectedRevision}:{})},{callerSessionId:sessionId});return json({kind:'video-studio',projectId:located.projectId,quality:report});}})
+        const report=await hub.call('quality.'+args.action,{projectId:located.projectId,...(args.expectedRevision!==undefined?{expectedRevision:args.expectedRevision}:{})},{callerSessionId:sessionId});return json({kind:'video-studio',projectId:located.projectId,quality:report});}}),
+    defineTool({name:'video_canvas',description:'在无限画布上分页查看节点/连线/分组，增改便签、批注、备选草稿镜头、子流程与分组框，或执行自动整理/对齐/分组布局。mutate 与 layout 必须携带 expectedRevision；仅布局或便签编辑不会触发预览重建。不能绕过制作策略直接修改成片授权或删除主镜头/资产。',
+      parameters:{
+        action:{type:'string',enum:['inspect','mutate','layout'],required:true},
+        projectId:projectParameter,
+        expectedRevision:{type:'integer',description:'mutate 与 layout 必填，须为读取到的工程 revision'},
+        offset:{type:'integer',description:'inspect 分页起点（>=0）'},
+        limit:{type:'integer',description:'inspect 每页节点数（1–60，默认 30）'},
+        upsertNodes:{type:'array',items:{type:'object',additionalProperties:true}},
+        removeNodeIds:{type:'array',items:{type:'string'}},
+        upsertEdges:{type:'array',items:{type:'object',additionalProperties:true}},
+        removeEdgeIds:{type:'array',items:{type:'string'}},
+        upsertFrames:{type:'array',items:{type:'object',additionalProperties:true}},
+        removeFrameIds:{type:'array',items:{type:'string'}},
+        promoteDraftNodeId:{type:'string'},
+        demoteShotId:{type:'string'},
+        layoutAction:{type:'string',enum:['arrange','align','group'],description:'layout 子操作'},
+        mode:{type:'string',enum:['left','center','right','top','middle','bottom','distribute-h','distribute-v']},
+        nodeIds:{type:'array',items:{type:'string'}},
+        title:{type:'string'},
+        color:{type:'string',enum:['neutral','blue','violet','amber','green','rose']},
+      },output,
+      async execute(args,exec){
+        const sessionId=owner(exec);exec.signal.throwIfAborted();
+        if(!['inspect','mutate','layout'].includes(args.action))throw new Error('画布操作无效');
+        const located=await hub.resolveProject({...args,signal:exec.signal},sessionId);
+        if(args.action==='inspect'){
+          const value=await hub.call<Input>('canvas.inspect',{projectId:located.projectId,offset:args.offset,limit:args.limit},{callerSessionId:sessionId});
+          return json({kind:'video-studio',operation:'canvas.inspect',...routeMeta(located.routing),...value});
+        }
+        const expectedRevision=requiredRevision(args.expectedRevision);
+        if(expectedRevision!==located.snapshot.project!.revision)throw Object.assign(new Error('视频工程已被用户修改，请先 video_project get 后合并修改'),{code:'REVISION_CONFLICT'});
+        if(args.action==='mutate'){
+          const result=await hub.call<StudioSnapshot&{focusNodeId?:string}>('canvas.mutate',{
+            projectId:located.projectId,sessionId,expectedRevision,
+            upsertNodes:args.upsertNodes,removeNodeIds:args.removeNodeIds,
+            upsertEdges:args.upsertEdges,removeEdgeIds:args.removeEdgeIds,
+            upsertFrames:args.upsertFrames,removeFrameIds:args.removeFrameIds,
+            promoteDraftNodeId:args.promoteDraftNodeId,demoteShotId:args.demoteShotId,
+          },{callerSessionId:sessionId});
+          return receipt(result,{...routeMeta(located.routing),operation:'canvas.mutate',...(result.focusNodeId?{focusNodeId:result.focusNodeId}:{})});
+        }
+        const result=await hub.call<StudioSnapshot&{focusNodeId?:string}>('canvas.layout',{
+          projectId:located.projectId,sessionId,expectedRevision,
+          action:args.layoutAction??'arrange',mode:args.mode,nodeIds:args.nodeIds,title:args.title,color:args.color,
+        },{callerSessionId:sessionId});
+        return receipt(result,{...routeMeta(located.routing),operation:'canvas.layout',...(result.focusNodeId?{focusNodeId:result.focusNodeId}:{})});
+      }})
   ];
 }
 

@@ -1702,7 +1702,7 @@
 /* Toasts — DSH top-center always-dark capsule ------------------------------ */
 .vs-toasts {
   position: fixed;
-  top: max(56px, var(--dsh-frame-top-clearance, 0px));
+  top: max(98px, calc(var(--dsh-frame-top-clearance, 0px) + 52px));
   left: 50%;
   transform: translateX(-50%);
   z-index: 1100;
@@ -2733,13 +2733,18 @@
 .vs-ic-shell > canvas:focus-visible {
   box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--vs-accent) 45%, transparent);
 }
+.vs-ic-wires,
 .vs-ic-svg {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
   overflow: visible;
   pointer-events: none;
+}
+.vs-ic-flow-pulse {
+  animation: vs-flow-dash 1.1s linear infinite;
 }
 .vs-ic-edge-hit {
   fill: none;
@@ -2911,12 +2916,14 @@
 }
 
 /* Ports */
-.vs-ic-port {
+.vs-studio .vs-ic-port {
   position: absolute;
   width: 12px;
   height: 12px;
   min-width: 12px;
   min-height: 12px;
+  max-width: 12px;
+  max-height: 12px;
   padding: 0;
   border-radius: 50%;
   corner-shape: round;
@@ -2927,11 +2934,11 @@
   z-index: 2;
   transition: transform var(--vs-dur-1) var(--vs-ease-out), background var(--vs-dur-1) var(--vs-ease-out), opacity var(--vs-dur-1);
 }
-.vs-ic-port.is-input { left: -6px; }
-.vs-ic-port.is-output { right: -6px; }
-.vs-ic-port.is-connected { background: var(--vs-port-color, var(--vs-accent)); }
-.vs-ic-port.is-snap { transform: translateY(-50%) scale(1.35); background: var(--vs-accent); border-color: var(--vs-accent); }
-.vs-ic-port.is-dim { opacity: 0.25; }
+.vs-studio .vs-ic-port.is-input { left: -6px; }
+.vs-studio .vs-ic-port.is-output { right: -6px; }
+.vs-studio .vs-ic-port.is-connected { background: var(--vs-port-color, var(--vs-accent)); }
+.vs-studio .vs-ic-port.is-snap { transform: translateY(-50%) scale(1.35); background: var(--vs-accent); border-color: var(--vs-accent); }
+.vs-studio .vs-ic-port.is-dim { opacity: 0.25; }
 .vs-ic-port-label {
   position: absolute;
   top: 50%;
@@ -2976,11 +2983,11 @@
   z-index: 6;
 }
 
-/* Floating Tool Dock (bottom-left/center inside canvas) */
+/* Floating Tool Dock (top-center inside canvas so bottom row stays collision-free) */
 .vs-ic-dock {
   position: absolute;
+  top: 12px;
   left: 50%;
-  bottom: 14px;
   transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
