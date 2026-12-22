@@ -59,6 +59,16 @@ const paths:Record<string,ReactNode>={
   code:<path d="m8.5 7-5 5 5 5M15.5 7l5 5-5 5M13.5 4.5l-3 15"/>,
   doc:<><path d="M6 3.5h8l4.5 4.5v12.5H6Z"/><path d="M14 3.5V8h4.5M9 12.5h6M9 16h6"/></>,
   users:<><circle cx="9" cy="8.5" r="3.2"/><path d="M3.5 19.5a5.5 5.5 0 0 1 11 0"/><circle cx="17" cy="9.5" r="2.5"/><path d="M15.5 14.3a4.5 4.5 0 0 1 5 4.2"/></>,
+  cursor:<path d="m5.5 3.5 13 9-5.8 1.2-3.2 5.8-4-16Z"/>,
+  hand:<><path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V11m0-3.5V4a1.5 1.5 0 0 1 3 0v7m0-4.5a1.5 1.5 0 0 1 3 0V14a6 6 0 0 1-6 6H10a6 6 0 0 1-4.8-2.4L3 14.5a1.5 1.5 0 0 1 2.2-2L8 14"/></>,
+  comment:<path d="M4.5 5.5h15a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H9l-4.5 4v-14a1 1 0 0 1 0-1Z"/>,
+  compare:<><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M12 3v18M8 12l2-2v4l-2-2Zm8 0-2-2v4l2-2Z"/></>,
+  cube:<><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/></>,
+  scissors:<><circle cx="6.5" cy="7.5" r="2.5"/><circle cx="6.5" cy="16.5" r="2.5"/><path d="M8.5 9 19 18M8.5 15 19 6"/></>,
+  pin:<><path d="M9 4h6l-1 6 3 3H7l3-3-1-6ZM12 13v7"/></>,
+  frame:<><path d="M7 3.5v17M17 3.5v17M3.5 7h17M3.5 17h17"/></>,
+  layers:<><path d="m12 3.5 8.5 4.5-8.5 4.5L3.5 8 12 3.5Z"/><path d="m3.5 12 8.5 4.5 8.5-4.5M3.5 16l8.5 4.5 8.5-4.5"/></>,
+  maximize:<><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></>,
 };
 export type IconName=keyof typeof paths;
 export function Icon({name,size}:{name:string;size?:number}){
