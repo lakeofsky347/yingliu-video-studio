@@ -39,6 +39,8 @@ export function Stage({
   onToolChange,
   immersive,
   onToggleImmersive,
+  uiStyle,
+  onToggleUiStyle,
   onCanvasChange,
   onGraphRemoved,
   onImportFiles,
@@ -86,6 +88,8 @@ export function Stage({
   onToolChange: (tool: CanvasToolId) => void;
   immersive: boolean;
   onToggleImmersive: () => void;
+  uiStyle: 'modern' | 'classic';
+  onToggleUiStyle: () => void;
   onCanvasChange: (next: VideoProject, offerUndo?: boolean) => boolean | void;
   onGraphRemoved: (removal: { shots: string[]; assets: { name: string; links: number }[] }) => void;
   onImportFiles: (files: FileList | File[]) => void;
@@ -267,6 +271,16 @@ export function Stage({
           <IconButton icon="refresh" label={t('检查资源并刷新预览')} disabled={busy || !!state.previewing || !graphCheck?.ok} onClick={onRefreshPreview} />
           <button
             type="button"
+            className="vs-style-chip"
+            aria-label={t('切换界面风格')}
+            title={uiStyle === 'modern' ? t('当前：现代液态玻璃 · 点击切换经典界面') : t('当前：经典工作台 · 点击切换现代界面')}
+            onClick={onToggleUiStyle}
+          >
+            <Icon name="layers" size={13} />
+            <span>{uiStyle === 'modern' ? t('现代') : t('经典')}</span>
+          </button>
+          <button
+            type="button"
             className={`vs-word-trigger ${wordOpen ? 'is-active' : ''}`}
             aria-expanded={wordOpen}
             onClick={() => {
@@ -302,6 +316,8 @@ export function Stage({
             ref={canvasHandleRef}
             project={project}
             scheme={state.scheme}
+            uiStyle={uiStyle}
+            layout={layout}
             selectedId={state.selected}
             locked={locked}
             playhead={playhead}
@@ -359,6 +375,8 @@ export function Stage({
             requestAnimationFrame(() => canvasHandleRef.current?.focus(id));
           }}
           onToggleImmersive={onToggleImmersive}
+          uiStyle={uiStyle}
+          onToggleUiStyle={onToggleUiStyle}
           onOpenPanel={onOpenPanel}
           onExport={onRequestExport}
         />

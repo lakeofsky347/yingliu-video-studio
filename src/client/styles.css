@@ -3854,3 +3854,430 @@
   }
   .vs-studio::before { display: none; }
 }
+
+/* ==========================================================================
+   Style Switcher Chip (shared by Modern & Classic)
+   ========================================================================== */
+.vs-studio .vs-style-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 9px;
+  border-radius: 999px;
+  corner-shape: round;
+  border: 0.5px solid var(--vs-line-strong);
+  background: var(--vs-glass-card);
+  color: var(--vs-text-2);
+  font-size: var(--vs-fs-xs);
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.vs-studio .vs-style-chip svg {
+  width: 13px;
+  height: 13px;
+  color: var(--vs-accent);
+}
+@media (hover: hover) {
+  .vs-studio .vs-style-chip:hover:not(:disabled) {
+    color: var(--vs-text);
+    border-color: color-mix(in srgb, var(--vs-accent) 44%, var(--vs-line-strong));
+    background: var(--vs-glass-float);
+    transform: translateY(-1px);
+  }
+}
+
+/* ==========================================================================
+   v4.0 Modern Frontend — Spatial Liquid Glass & Floating Islands
+   Scoped to [data-ui-style="modern"]; floating islands strictly wide-only.
+   ========================================================================== */
+.vs-studio[data-ui-style="modern"] {
+  --vs-mod-base: #0b0c10;
+  --vs-mod-glass: linear-gradient(155deg, rgba(36, 40, 52, 0.56) 0%, rgba(16, 18, 25, 0.44) 100%);
+  --vs-mod-glass-strong: linear-gradient(155deg, rgba(44, 49, 64, 0.68) 0%, rgba(19, 22, 30, 0.56) 100%);
+  --vs-mod-node: linear-gradient(160deg, rgba(38, 42, 55, 0.72) 0%, rgba(20, 22, 30, 0.62) 100%);
+  --vs-mod-well: rgba(6, 7, 11, 0.36);
+  --vs-mod-rim: rgba(255, 255, 255, 0.14);
+  --vs-mod-rim-soft: rgba(255, 255, 255, 0.08);
+  --vs-mod-specular:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.09),
+    inset 0 -0.5px 0 rgba(0, 0, 0, 0.34),
+    0 20px 50px rgba(0, 0, 0, 0.44);
+  --vs-mod-specular-soft:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.07),
+    0 12px 32px rgba(0, 0, 0, 0.36);
+  --vs-mod-blur: blur(28px) saturate(195%);
+  --vs-mod-blur-strong: blur(36px) saturate(215%);
+  --vs-ambient-glow:
+    radial-gradient(1040px 620px at 14% -4%, rgba(96, 165, 250, 0.24), transparent 58%),
+    radial-gradient(920px 560px at 88% 10%, rgba(167, 139, 250, 0.21), transparent 56%),
+    radial-gradient(820px 520px at 46% 104%, rgba(56, 189, 248, 0.14), transparent 60%),
+    radial-gradient(620px 420px at 72% 58%, rgba(78, 209, 126, 0.11), transparent 62%);
+  background: var(--vs-mod-base);
+}
+.vs-studio[data-ui-style="modern"][data-scheme="light"] {
+  --vs-mod-base: #eef2f8;
+  --vs-mod-glass: linear-gradient(155deg, rgba(255, 255, 255, 0.7) 0%, rgba(242, 246, 252, 0.52) 100%);
+  --vs-mod-glass-strong: linear-gradient(155deg, rgba(255, 255, 255, 0.8) 0%, rgba(244, 248, 255, 0.66) 100%);
+  --vs-mod-node: linear-gradient(160deg, rgba(255, 255, 255, 0.82) 0%, rgba(244, 248, 254, 0.68) 100%);
+  --vs-mod-well: rgba(15, 23, 42, 0.045);
+  --vs-mod-rim: rgba(255, 255, 255, 0.9);
+  --vs-mod-rim-soft: rgba(15, 23, 42, 0.09);
+  --vs-mod-specular:
+    inset 0 1px 0 rgba(255, 255, 255, 0.98),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.78),
+    inset 0 -0.5px 0 rgba(15, 23, 42, 0.08),
+    0 20px 48px rgba(31, 45, 76, 0.13);
+  --vs-mod-specular-soft:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    inset 0 0 0 0.5px rgba(15, 23, 42, 0.06),
+    0 12px 30px rgba(31, 45, 76, 0.1);
+  --vs-ambient-glow:
+    radial-gradient(1040px 600px at 14% -6%, rgba(65, 118, 230, 0.19), transparent 58%),
+    radial-gradient(880px 540px at 88% 8%, rgba(124, 58, 237, 0.16), transparent 56%),
+    radial-gradient(800px 500px at 48% 106%, rgba(56, 189, 248, 0.13), transparent 60%),
+    radial-gradient(600px 400px at 72% 54%, rgba(34, 197, 94, 0.1), transparent 62%);
+  background: var(--vs-mod-base);
+}
+
+/* Tactile micro-frost SVG turbulence grain overlay */
+.vs-studio[data-ui-style="modern"]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  opacity: 0.028;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+  background-size: 160px 160px;
+}
+.vs-studio[data-ui-style="modern"][data-scheme="light"]::after {
+  opacity: 0.02;
+}
+
+/* Modern inputs sit softly recessed inside glass */
+.vs-studio[data-ui-style="modern"] :is(input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]), select, textarea) {
+  background: var(--vs-mod-well);
+  border-color: var(--vs-mod-rim-soft);
+}
+.vs-studio[data-ui-style="modern"] .vs-style-chip {
+  background: var(--vs-mod-glass);
+  border-color: var(--vs-mod-rim);
+  box-shadow: var(--vs-mod-specular-soft);
+}
+
+/* Modern Home gallery glass cards */
+.vs-studio[data-ui-style="modern"] .vs-project-card,
+.vs-studio[data-ui-style="modern"] .vs-home-readiness > div,
+.vs-studio[data-ui-style="modern"] .vs-home-readiness > button,
+.vs-studio[data-ui-style="modern"] .vs-home-session {
+  background: var(--vs-mod-glass);
+  backdrop-filter: var(--vs-mod-blur);
+  -webkit-backdrop-filter: var(--vs-mod-blur);
+  border: 0.5px solid var(--vs-mod-rim);
+  border-radius: 18px;
+  box-shadow: var(--vs-mod-specular-soft);
+}
+.vs-studio[data-ui-style="modern"] .vs-topbar {
+  margin: 10px 12px 0;
+  border-radius: 16px;
+  border: 0.5px solid var(--vs-mod-rim);
+  background: var(--vs-mod-glass-strong);
+  backdrop-filter: var(--vs-mod-blur-strong);
+  -webkit-backdrop-filter: var(--vs-mod-blur-strong);
+  box-shadow: var(--vs-mod-specular);
+  position: relative;
+  z-index: 20;
+}
+
+/* Cinema-bleed shot cards & sculpted optical glass nodes */
+.vs-studio[data-ui-style="modern"] .vs-ic-node {
+  background: var(--vs-mod-node);
+  backdrop-filter: blur(22px) saturate(190%);
+  -webkit-backdrop-filter: blur(22px) saturate(190%);
+  border: 0.5px solid var(--vs-mod-rim);
+  border-radius: 16px;
+  box-shadow: var(--vs-mod-specular-soft);
+}
+.vs-studio[data-ui-style="modern"] .vs-ic-shot-card {
+  padding: 6px;
+}
+.vs-studio[data-ui-style="modern"] .vs-ic-shot-thumb {
+  border-radius: 11px;
+  overflow: hidden;
+  aspect-ratio: 16 / 9;
+  flex: 0 0 auto;
+}
+.vs-studio[data-ui-style="modern"] .vs-ic-shot-body {
+  flex: 1;
+  justify-content: center;
+  padding: 6px 6px 4px;
+}
+.vs-studio[data-ui-style="modern"] .vs-ic-dock,
+.vs-studio[data-ui-style="modern"] .vs-graph-legend,
+.vs-studio[data-ui-style="modern"] .vs-graph-navigation,
+.vs-studio[data-ui-style="modern"] .vs-graph-minimap,
+.vs-studio[data-ui-style="modern"] .vs-ic-multiselect,
+.vs-studio[data-ui-style="modern"] .vs-ic-quickbar,
+.vs-studio[data-ui-style="modern"] .vs-ic-popover,
+.vs-studio[data-ui-style="modern"] .vs-word-panel,
+.vs-studio[data-ui-style="modern"] .vs-menu {
+  background: var(--vs-mod-glass-strong);
+  backdrop-filter: var(--vs-mod-blur-strong);
+  -webkit-backdrop-filter: var(--vs-mod-blur-strong);
+  border: 0.5px solid var(--vs-mod-rim);
+  box-shadow: var(--vs-mod-specular);
+}
+
+/* Borderless editorial Inspector (no nested boxy cards) */
+.vs-studio[data-ui-style="modern"] .vs-prop-group,
+.vs-studio[data-ui-style="modern"] .vs-prop-fold {
+  background: transparent;
+  border: 0;
+  border-bottom: 0.5px solid var(--vs-mod-rim-soft);
+  border-radius: 0;
+  box-shadow: none;
+}
+.vs-studio[data-ui-style="modern"] .vs-prop-fold:last-child,
+.vs-studio[data-ui-style="modern"] .vs-prop-group:last-child {
+  border-bottom: 0;
+}
+
+/* Floating Spatial Glass Islands — strictly wide desktop workbench */
+.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-header {
+  margin: 10px 10px 0;
+  border-radius: 16px;
+  border: 0.5px solid var(--vs-mod-rim);
+  background: var(--vs-mod-glass-strong);
+  backdrop-filter: var(--vs-mod-blur-strong);
+  -webkit-backdrop-filter: var(--vs-mod-blur-strong);
+  box-shadow: var(--vs-mod-specular);
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-workbench {
+  position: relative;
+  display: block;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: transparent;
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-stage {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  background: transparent;
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-stage-toolbar {
+  position: absolute;
+  top: 10px;
+  left: 256px;
+  right: 292px;
+  z-index: 28;
+  min-height: 42px;
+  border-radius: 14px;
+  border: 0.5px solid var(--vs-mod-rim);
+  background: var(--vs-mod-glass-strong);
+  backdrop-filter: var(--vs-mod-blur-strong);
+  -webkit-backdrop-filter: var(--vs-mod-blur-strong);
+  box-shadow: var(--vs-mod-specular);
+  transition: left 280ms var(--vs-ease-lively), right 280ms var(--vs-ease-lively);
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-stage-body {
+  position: absolute;
+  inset: 0;
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-stage[data-mode="monitor"] .vs-stage-monitor {
+  padding: 64px 294px 140px 258px;
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"]:not([data-immersive="true"]) .vs-stage[data-mode="split"] .vs-stage-body {
+  top: 62px;
+  left: 256px;
+  right: 292px;
+  bottom: 134px;
+  gap: 10px;
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"]:not([data-immersive="true"]) .vs-stage[data-mode="split"] .vs-stage-monitor {
+  padding: 0;
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"]:not([data-immersive="true"]) .vs-stage[data-mode="split"] .vs-graph-shell {
+  border-radius: 16px;
+  border: 0.5px solid var(--vs-mod-rim);
+  box-shadow: var(--vs-mod-specular-soft);
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-toasts {
+  top: max(124px, calc(var(--dsh-frame-top-clearance, 0px) + 76px));
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-assets-panel {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  bottom: 134px;
+  width: 236px;
+  z-index: 25;
+  border-radius: 18px;
+  border: 0.5px solid var(--vs-mod-rim);
+  background: var(--vs-mod-glass);
+  backdrop-filter: var(--vs-mod-blur);
+  -webkit-backdrop-filter: var(--vs-mod-blur);
+  box-shadow: var(--vs-mod-specular);
+  overflow: hidden;
+  transition: transform 280ms var(--vs-ease-lively), opacity 220ms var(--vs-ease-out), visibility 280ms;
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-properties {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  bottom: 134px;
+  width: 272px;
+  z-index: 25;
+  border-radius: 18px;
+  border: 0.5px solid var(--vs-mod-rim);
+  background: var(--vs-mod-glass);
+  backdrop-filter: var(--vs-mod-blur);
+  -webkit-backdrop-filter: var(--vs-mod-blur);
+  box-shadow: var(--vs-mod-specular);
+  overflow: hidden;
+  transition: transform 280ms var(--vs-ease-lively), opacity 220ms var(--vs-ease-out), visibility 280ms;
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-timeline {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 54px;
+  height: 72px;
+  z-index: 26;
+  border-radius: 16px;
+  border: 0.5px solid var(--vs-mod-rim);
+  background: var(--vs-mod-glass-strong);
+  backdrop-filter: var(--vs-mod-blur-strong);
+  -webkit-backdrop-filter: var(--vs-mod-blur-strong);
+  box-shadow: var(--vs-mod-specular);
+  overflow: hidden;
+  transition: transform 280ms var(--vs-ease-lively), opacity 220ms var(--vs-ease-out), visibility 280ms;
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-timeline-scroll {
+  background: var(--vs-mod-well);
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-drawer {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 8px;
+  z-index: 32;
+  border-radius: 14px;
+  border: 0.5px solid var(--vs-mod-rim);
+  background: var(--vs-mod-glass-strong);
+  backdrop-filter: var(--vs-mod-blur-strong);
+  -webkit-backdrop-filter: var(--vs-mod-blur-strong);
+  box-shadow: var(--vs-mod-specular);
+  max-height: calc(100% - 70px);
+  overflow: hidden;
+  transition: transform 280ms var(--vs-ease-lively), opacity 220ms var(--vs-ease-out), visibility 280ms;
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-drawer-shell {
+  min-height: 0;
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"] .vs-drawer.is-open .vs-drawer-bar {
+  border-bottom-color: var(--vs-mod-rim-soft);
+}
+
+/* Safe HUD offsets when floating islands are visible */
+.vs-studio[data-ui-style="modern"][data-layout="wide"]:not([data-immersive="true"]) .vs-stage[data-mode="canvas"] .vs-ic-dock {
+  top: 62px;
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"]:not([data-immersive="true"]) .vs-stage[data-mode="split"] .vs-ic-dock {
+  top: 10px;
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"]:not([data-immersive="true"]) .vs-stage[data-mode="canvas"] .vs-graph-legend {
+  left: 258px;
+  bottom: 136px;
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"]:not([data-immersive="true"]) .vs-stage[data-mode="split"] .vs-graph-legend {
+  left: 10px;
+  bottom: 10px;
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"]:not([data-immersive="true"]) .vs-stage[data-mode="canvas"] .vs-graph-hud-right {
+  right: 294px;
+  bottom: 136px;
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"]:not([data-immersive="true"]) .vs-stage[data-mode="split"] .vs-graph-hud-right {
+  right: 10px;
+  bottom: 10px;
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"]:not([data-immersive="true"]) .vs-word-panel {
+  top: 62px;
+  right: 294px;
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"]:not([data-immersive="true"]) .vs-chain-note {
+  top: 108px;
+}
+
+/* Smooth spatial slide-out in Immersive Canvas mode */
+.vs-studio[data-ui-style="modern"][data-layout="wide"][data-immersive="true"] .vs-stage-toolbar {
+  left: 12px;
+  right: 12px;
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"][data-immersive="true"] .vs-ic-dock {
+  top: 62px;
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"][data-immersive="true"] .vs-stage[data-mode="monitor"] .vs-stage-monitor,
+.vs-studio[data-ui-style="modern"][data-layout="wide"][data-immersive="true"] .vs-stage[data-mode="split"] .vs-stage-monitor {
+  padding: 64px 16px 16px;
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"][data-immersive="true"] .vs-graph-legend {
+  left: 14px;
+  bottom: 14px;
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"][data-immersive="true"] .vs-graph-hud-right {
+  right: 14px;
+  bottom: 14px;
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"][data-immersive="true"] .vs-word-panel {
+  top: 62px;
+  right: 14px;
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"][data-immersive="true"] :is(.vs-assets-panel, .vs-properties, .vs-timeline, .vs-drawer) {
+  display: flex !important;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"][data-immersive="true"] .vs-assets-panel {
+  transform: translateX(-28px);
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"][data-immersive="true"] .vs-properties {
+  transform: translateX(28px);
+}
+.vs-studio[data-ui-style="modern"][data-layout="wide"][data-immersive="true"] :is(.vs-timeline, .vs-drawer) {
+  transform: translateY(28px);
+}
+
+@media (hover: hover) {
+  .vs-studio[data-ui-style="modern"] .vs-project-card:hover {
+    border-color: color-mix(in srgb, var(--vs-accent) 42%, var(--vs-mod-rim));
+    box-shadow: var(--vs-mod-specular), 0 0 0 1px color-mix(in srgb, var(--vs-accent) 18%, transparent);
+  }
+  .vs-studio[data-ui-style="modern"] .vs-ic-node:hover:not(.is-selected) {
+    border-color: color-mix(in srgb, var(--vs-accent) 48%, var(--vs-mod-rim));
+    box-shadow: var(--vs-mod-specular);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .vs-studio[data-ui-style="modern"],
+  .vs-studio[data-ui-style="modern"][data-scheme="light"] {
+    --vs-mod-glass: var(--vs-surface);
+    --vs-mod-glass-strong: var(--vs-surface);
+    --vs-mod-node: var(--vs-surface);
+    --vs-mod-well: var(--vs-field);
+    --vs-mod-blur: none;
+    --vs-mod-blur-strong: none;
+  }
+  .vs-studio[data-ui-style="modern"]::after {
+    display: none;
+  }
+}

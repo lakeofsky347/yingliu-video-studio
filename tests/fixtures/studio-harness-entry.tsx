@@ -165,6 +165,8 @@ root.className='vs-embedded-surface';
 root.dataset.videoStudioSurface=surface;
 const stageMode=params.get('stageMode');
 if(stageMode==='canvas'||stageMode==='split')localStorage.setItem('vs-stage-mode',JSON.stringify(stageMode));
+const uiStyleParam=params.get('uiStyle');
+if(uiStyleParam==='classic'||uiStyleParam==='modern')localStorage.setItem('vs-ui-style',JSON.stringify(uiStyleParam));
 const sideBySide=surface==='split-host';
 if(sideBySide)root.style.flexDirection='row';
 createRoot(root).render(surface==='both'||sideBySide?<>

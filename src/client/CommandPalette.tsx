@@ -29,6 +29,8 @@ export interface CommandPaletteProps {
   onEnsureCanvasVisible: () => void;
   onSelectAndFocus: (id: string) => void;
   onToggleImmersive: () => void;
+  uiStyle?: 'modern' | 'classic';
+  onToggleUiStyle?: () => void;
   onOpenPanel: (tab: PanelTab) => void;
   onExport: () => void;
 }
@@ -52,6 +54,8 @@ export function CommandPalette({
   onEnsureCanvasVisible,
   onSelectAndFocus,
   onToggleImmersive,
+  uiStyle,
+  onToggleUiStyle,
   onOpenPanel,
   onExport,
 }: CommandPaletteProps) {
@@ -130,6 +134,7 @@ export function CommandPalette({
       { id: 'zoom-100', label: t('画布 100%'), icon: 'focus', disabled: false, run: () => { onEnsureCanvasVisible(); requestAnimationFrame(() => canvasHandleRef.current?.zoom(1)); } },
       { id: 'group', label: t('选中节点分组'), icon: 'group', disabled: locked, run: () => { onEnsureCanvasVisible(); requestAnimationFrame(() => canvasHandleRef.current?.groupSelection()); } },
       { id: 'immersive', label: t('沉浸画布模式'), icon: 'maximize', disabled: false, run: () => { onEnsureCanvasVisible(); onToggleImmersive(); } },
+      ...(onToggleUiStyle ? [{ id: 'toggle-ui-style', label: uiStyle === 'modern' ? t('切换经典界面') : t('切换现代界面'), icon: 'layers', disabled: false, run: onToggleUiStyle }] : []),
       { id: 'panel-media', label: t('打开模型与素材生成'), icon: 'spark', disabled: false, run: () => onOpenPanel('media') },
       { id: 'panel-audio', label: t('打开声音与配音'), icon: 'music', disabled: false, run: () => onOpenPanel('audio') },
       { id: 'panel-previz', label: t('打开白模预演'), icon: 'cube', disabled: false, run: () => onOpenPanel('previz') },
@@ -145,7 +150,7 @@ export function CommandPalette({
     ];
     if (!q) return list;
     return list.filter(cmd => cmd.label.toLowerCase().includes(q));
-  }, [query, open, mode, locked, busy, locale, registryVersion, canvasHandleRef, onEnsureCanvasVisible, onToggleImmersive, onOpenPanel, onExport]);
+  }, [query, open, mode, locked, busy, locale, registryVersion, canvasHandleRef, onEnsureCanvasVisible, onToggleImmersive, uiStyle, onToggleUiStyle, onOpenPanel, onExport]);
 
   if (!open) return null;
 

@@ -78,6 +78,8 @@ export interface InfiniteCanvasHandle {
 export interface InfiniteCanvasProps {
   project: VideoProject;
   scheme: 'light' | 'dark';
+  uiStyle?: 'modern' | 'classic';
+  layout?: 'wide' | 'medium' | 'narrow';
   selectedId: string | null;
   locked: boolean;
   playhead: Playhead;
@@ -153,6 +155,8 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
   const {
     project,
     scheme,
+    uiStyle = 'modern',
+    layout = 'wide',
     selectedId,
     locked,
     playhead,
@@ -203,6 +207,51 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
   sizeRef.current = size;
   const schemeRef = useRef(scheme);
   schemeRef.current = scheme;
+  const uiStyleRef = useRef<'modern' | 'classic'>(uiStyle);
+  uiStyleRef.current = uiStyle;
+  const layoutRef = useRef<'wide' | 'medium' | 'narrow'>(layout);
+  layoutRef.current = layout;
+  const motesRef = useRef<{ x: number; y: number; vx: number; vy: number; size: number; phase: number }[] | null>(null);
+  if (!motesRef.current) {
+    motesRef.current = Array.from({ length: 20 }, (_, i) => ({
+      x: ((i * 73) % 100) / 100,
+      y: ((i * 41 + 17) % 100) / 100,
+      vx: ((i % 2 === 0 ? 1 : -1) * (0.000008 + (i % 5) * 0.000002)),
+      vy: -0.000014 - (i % 4) * 0.000005,
+      size: i % 3 === 0 ? 3 : 2,
+      phase: i * 1.3,
+    }));
+  }
+  const fitInSafeZone = useCallback(
+    (nodes: readonly CanvasNodeRecord[], frames: readonly CanvasFrameRecord[], w: number, h: number): CanvasViewport => {
+      const studio = shellRef.current?.closest('.vs-studio');
+      const immersive = studio?.getAttribute('data-immersive') === 'true';
+      const isSplit = shellRef.current?.closest('.vs-stage')?.getAttribute('data-mode') === 'split';
+      if (uiStyleRef.current === 'modern' && layoutRef.current === 'wide' && !immersive && !isSplit && w > 820 && h > 420) {
+        const left = 256;
+        const right = 292;
+        const top = 66;
+        const bottom = 148;
+        const safeW = w - left - right;
+        const safeH = h - top - bottom;
+        if (safeW > 320 && safeH > 220) {
+          const cam = computeFitCamera(nodes, frames, safeW, safeH);
+          return { x: cam.x + left, y: cam.y + top, zoom: cam.zoom };
+        }
+      }
+      return computeFitCamera(nodes, frames, w, h);
+    },
+    [],
+  );
+  const overlayBounds = (w: number, h: number) => {
+    const studio = shellRef.current?.closest('.vs-studio');
+    const immersive = studio?.getAttribute('data-immersive') === 'true';
+    const isSplit = shellRef.current?.closest('.vs-stage')?.getAttribute('data-mode') === 'split';
+    if (uiStyleRef.current === 'modern' && layoutRef.current === 'wide' && !immersive && !isSplit && w > 820 && h > 420) {
+      return { minX: 256, maxX: w - 292, minY: 62, maxY: h - 138 };
+    }
+    return { minX: 12, maxX: w - 12, minY: 12, maxY: h - 12 };
+  };
 
   // Local transient canvas state for silky 60fps dragging before committing to project save
   const baseCanvas = useMemo(() => reconcileCanvasWithProject(project), [project]);
@@ -448,8 +497,8 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     initFittedRef.current = project.id;
     const saved = loadSavedViewport(project.id);
     if (saved) applyCamera(saved, false);
-    else animateTo(computeFitCamera(baseCanvas.nodes, baseCanvas.frames, shell.clientWidth, shell.clientHeight), false);
-  }, [project.id, size.width, size.height, baseCanvas.nodes, baseCanvas.frames, applyCamera, animateTo, stopAnim]);
+    else animateTo(fitInSafeZone(baseCanvas.nodes, baseCanvas.frames, shell.clientWidth, shell.clientHeight), false);
+  }, [project.id, size.width, size.height, baseCanvas.nodes, baseCanvas.frames, applyCamera, animateTo, fitInSafeZone, stopAnim]);
 
   // Draw crisp architectural dot matrix + atmospheric tint + cursor-reactive bit grid + event bit bursts.
   const drawBgCanvas = useCallback(() => {
@@ -468,7 +517,10 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     const ctx = el.getContext('2d');
     if (!ctx) return;
 
-    const bg = isLight ? 'rgb(243, 245, 250)' : 'rgb(16, 17, 21)';
+    const isModern = uiStyleRef.current === 'modern';
+    const bg = isModern
+      ? (isLight ? 'rgb(238, 242, 248)' : 'rgb(11, 12, 16)')
+      : (isLight ? 'rgb(243, 245, 250)' : 'rgb(16, 17, 21)');
     const dotMinor = isLight ? 'rgba(15, 23, 42, 0.085)' : 'rgba(255, 255, 255, 0.07)';
     const dotMajor = isLight ? 'rgba(15, 23, 42, 0.16)' : 'rgba(255, 255, 255, 0.14)';
 
@@ -477,24 +529,39 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     ctx.fillRect(0, 0, curSize.width, curSize.height);
 
     // Subtle luminous atmospheric washes so frosted cards & HUD visibly refract depth
-    const g1 = ctx.createRadialGradient(curSize.width * 0.18, curSize.height * 0.14, 10, curSize.width * 0.18, curSize.height * 0.14, Math.max(curSize.width, curSize.height) * 0.6);
-    g1.addColorStop(0, isLight ? 'rgba(65, 118, 230, 0.14)' : 'rgba(96, 165, 250, 0.16)');
+    const washBoost = isModern ? 1.38 : 1;
+    const g1 = ctx.createRadialGradient(curSize.width * 0.2, curSize.height * 0.16, 10, curSize.width * 0.2, curSize.height * 0.16, Math.max(curSize.width, curSize.height) * 0.6);
+    g1.addColorStop(0, isLight ? `rgba(59, 116, 232, ${Math.min(0.24, 0.14 * washBoost)})` : `rgba(59, 130, 246, ${Math.min(0.26, 0.16 * washBoost)})`);
     g1.addColorStop(1, 'transparent');
     ctx.fillStyle = g1;
     ctx.fillRect(0, 0, curSize.width, curSize.height);
 
-    const g2 = ctx.createRadialGradient(curSize.width * 0.84, curSize.height * 0.82, 10, curSize.width * 0.84, curSize.height * 0.82, Math.max(curSize.width, curSize.height) * 0.56);
-    g2.addColorStop(0, isLight ? 'rgba(124, 58, 237, 0.11)' : 'rgba(167, 139, 250, 0.13)');
+    const g2 = ctx.createRadialGradient(curSize.width * 0.82, curSize.height * 0.78, 10, curSize.width * 0.82, curSize.height * 0.78, Math.max(curSize.width, curSize.height) * 0.56);
+    g2.addColorStop(0, isLight ? `rgba(124, 58, 237, ${Math.min(0.18, 0.11 * washBoost)})` : `rgba(139, 92, 246, ${Math.min(0.22, 0.13 * washBoost)})`);
     g2.addColorStop(1, 'transparent');
     ctx.fillStyle = g2;
     ctx.fillRect(0, 0, curSize.width, curSize.height);
 
-    if (isLight) {
+    if (isLight || isModern) {
       const g3 = ctx.createRadialGradient(curSize.width * 0.52, curSize.height * 0.92, 10, curSize.width * 0.52, curSize.height * 0.92, Math.max(curSize.width, curSize.height) * 0.44);
-      g3.addColorStop(0, 'rgba(34, 197, 94, 0.07)');
+      g3.addColorStop(0, isLight ? 'rgba(34, 197, 94, 0.09)' : 'rgba(78, 209, 126, 0.1)');
       g3.addColorStop(1, 'transparent');
       ctx.fillStyle = g3;
       ctx.fillRect(0, 0, curSize.width, curSize.height);
+    }
+
+    // Subtle slow cinema bit-motes (modern mode only, respecting prefers-reduced-motion)
+    if (isModern && !reducedMotion() && motesRef.current) {
+      const palette = defaultBitPalette(isLight ? 'light' : 'dark');
+      const now = performance.now();
+      for (let i = 0; i < motesRef.current.length; i++) {
+        const m = motesRef.current[i]!;
+        const pulse = 0.22 + 0.52 * (0.5 + 0.5 * Math.sin(now * 0.0014 + m.phase));
+        ctx.globalAlpha = pulse * (isLight ? 0.34 : 0.4);
+        ctx.fillStyle = palette[i % palette.length]!;
+        ctx.fillRect(Math.round(m.x * curSize.width), Math.round(m.y * curSize.height), m.size, m.size);
+      }
+      ctx.globalAlpha = 1;
     }
 
     const scale = curCam.zoom;
@@ -636,7 +703,29 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
 
   useEffect(() => {
     drawBgCanvas();
-  }, [camera, size.width, size.height, scheme, drawBgCanvas]);
+  }, [camera, size.width, size.height, scheme, uiStyle, drawBgCanvas]);
+
+  // Subtle ambient drift loop strictly in modern mode while canvas is visible & page active.
+  useEffect(() => {
+    if (uiStyle !== 'modern' || reducedMotion() || typeof requestAnimationFrame !== 'function') return;
+    let raf = 0;
+    let last = performance.now();
+    const tick = (now: number) => {
+      const shell = shellRef.current;
+      const dt = Math.min(48, Math.max(0, now - last));
+      last = now;
+      if (!document.hidden && shell && shell.clientWidth > 0 && shell.clientHeight > 0 && motesRef.current) {
+        for (const m of motesRef.current) {
+          m.x = (m.x + m.vx * dt + 1) % 1;
+          m.y = (m.y + m.vy * dt + 1) % 1;
+        }
+        if (!fxRafRef.current) drawBgCanvas();
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [uiStyle, drawBgCanvas]);
 
   useEffect(() => () => {
     if (fxRafRef.current) cancelAnimationFrame(fxRafRef.current);
@@ -885,8 +974,8 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     commitCanvas(arranged, { syncSequence: false, syncBindings: false });
     const c = screenToWorld(size.width / 2, size.height / 2, cameraRef.current);
     spawnCanvasBits(c.x, c.y, { count: 18, speed: 0.28 });
-    animateTo(computeFitCamera(arranged.nodes, arranged.frames, size.width, size.height));
-  }, [animateTo, commitCanvas, locked, project.shotOrder, size.height, size.width, spawnCanvasBits]);
+    animateTo(fitInSafeZone(arranged.nodes, arranged.frames, size.width, size.height));
+  }, [animateTo, commitCanvas, fitInSafeZone, locked, project.shotOrder, size.height, size.width, spawnCanvasBits]);
 
   // Expose imperative handle
   useImperativeHandle(
@@ -895,7 +984,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       fit: (animate = true) => {
         initFittedRef.current = project.id;
         const { width, height } = viewportSize();
-        animateTo(computeFitCamera(liveCanvasRef.current.nodes, liveCanvasRef.current.frames, width, height), animate);
+        animateTo(fitInSafeZone(liveCanvasRef.current.nodes, liveCanvasRef.current.frames, width, height), animate);
       },
       focus: (nodeId?: string, scale?: number, animate = true) => {
         const targetId = nodeId ?? [...selectedSet][0] ?? project.shotOrder[0];
@@ -2045,13 +2134,15 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       )}
 
       {/* Quick-add / drop-wire-to-create popover */}
-      {quickAdd && (
+      {quickAdd && (() => {
+        const b = overlayBounds(size.width, size.height);
+        return (
         <div
           className="vs-ic-popover"
           data-menu-material=""
           style={{
-            left: Math.max(12, Math.min(size.width - 252, quickAdd.screenX)),
-            top: Math.max(12, Math.min(size.height - 320, quickAdd.screenY)),
+            left: Math.max(b.minX, Math.min(Math.max(b.minX, b.maxX - 244), quickAdd.screenX)),
+            top: Math.max(b.minY, Math.min(Math.max(b.minY, b.maxY - 312), quickAdd.screenY)),
           }}
           role="dialog"
           aria-label={t('添加节点')}
@@ -2090,16 +2181,19 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
             {!quickItems.length && <p className="vs-ic-empty">{t('没有匹配的节点')}</p>}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Right-click context menu */}
-      {contextMenu && (
+      {contextMenu && (() => {
+        const b = overlayBounds(size.width, size.height);
+        return (
         <div
           className="vs-ic-ctx vs-menu"
           data-menu-material=""
           style={{
-            left: Math.max(12, Math.min(size.width - 220, contextMenu.screenX)),
-            top: Math.max(12, Math.min(size.height - 260, contextMenu.screenY)),
+            left: Math.max(b.minX, Math.min(Math.max(b.minX, b.maxX - 210), contextMenu.screenX)),
+            top: Math.max(b.minY, Math.min(Math.max(b.minY, b.maxY - 250), contextMenu.screenY)),
           }}
           role="menu"
         >
@@ -2181,7 +2275,8 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
             </>
           )}
         </div>
-      )}
+        );
+      })()}
 
       {/* OS file drop veil */}
       {draggingFiles && (
@@ -2212,7 +2307,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
             const first = liveCanvas.nodes.find(n => selectedSet.has(n.id));
             if (first) animateTo(computeFocusCamera(first, size.width, size.height, cameraRef.current.zoom));
           }}><Icon name="focus" /></button>
-          <button type="button" aria-label={t('全图概览')} title={t('全图概览')} onClick={() => animateTo(computeFitCamera(liveCanvas.nodes, liveCanvas.frames, size.width, size.height))}><Icon name="fit" /></button>
+          <button type="button" aria-label={t('全图概览')} title={t('全图概览')} onClick={() => animateTo(fitInSafeZone(liveCanvas.nodes, liveCanvas.frames, size.width, size.height))}><Icon name="fit" /></button>
           <button type="button" aria-label={t('整理画布')} title={t('整理画布')} disabled={locked} onClick={arrange}><Icon name="grid" /></button>
         </div>
         <div className="vs-graph-minimap" title={t('拖动或点击定位画布')}>

@@ -35,6 +35,9 @@ import { BottomDrawer, type DrawerTab } from './BottomDrawer.tsx';
 import { EnvironmentPanel, Field } from './EnvironmentPanel.tsx';
 import { CreateFilmDialog } from './CreateFilmDialog.tsx';
 import { StudioHeader, taskLabel, type MenuItem, type StageId, type StepInfo } from './StudioHeader.tsx';
+import { SegmentedControl } from './SegmentedControl.tsx';
+
+export type UiStyle = 'modern' | 'classic';
 
 type PanelTab = 'media' | 'audio' | 'source' | 'workflow' | 'spec' | 'history' | 'tasks' | 'exports' | 'environment' | 'previz';
 type Pane = 'properties' | 'assets' | 'panels';
@@ -113,6 +116,14 @@ function StudioContent({ controller, currentSessionId, onOpenSession, sessions =
   const stageMode = layout === 'narrow' && preferredStageMode === 'split' ? 'canvas' : preferredStageMode;
   const [activeTool, setActiveTool] = useState<CanvasToolId>('select');
   const [immersiveCanvas, setImmersiveCanvas] = useState(false);
+  const [uiStyle, setUiStyleState] = useState<UiStyle>(() => {
+    const saved = store.get<UiStyle>('vs-ui-style', 'modern');
+    return saved === 'classic' ? 'classic' : 'modern';
+  });
+  const setUiStyle = (next: UiStyle) => {
+    setUiStyleState(next);
+    store.set('vs-ui-style', next);
+  };
   const [shotThumbs, setShotThumbs] = useState<Record<string, string>>({});
   const shotThumbCache = useRef<{ key: string; urls: Record<string, string> }>({ key: '', urls: {} });
   const [panel, setPanel] = useState<PanelTab>(() => store.get<PanelTab>('vs-drawer-tab', 'audio'));
@@ -411,6 +422,7 @@ function StudioContent({ controller, currentSessionId, onOpenSession, sessions =
     { id: 'media', label: t('媒体模型'), icon: 'spark', separatorBefore: true, onSelect: () => openPanel('media') },
     { id: 'previz', label: t('Blender 白模预演'), icon: 'camera', onSelect: () => openPanel('previz') },
     { id: 'environment', label: t('运行环境'), icon: 'settings', onSelect: () => openPanel('environment') },
+    { id: 'ui-style', label: uiStyle === 'modern' ? t('切换经典界面') : t('切换现代界面'), icon: 'layers', onSelect: () => setUiStyle(uiStyle === 'modern' ? 'classic' : 'modern') },
     { id: 'keys', label: t('快捷键'), icon: 'keyboard', hint: '?', onSelect: () => setKeysOpen(true) },
     { id: 'new', label: t('新建影片'), icon: 'plus', separatorBefore: true, disabled: busy, onSelect: () => setNewOpen(true) },
     { id: 'home', label: t('影片首页'), icon: 'grid', onSelect: () => void controller.showProjects() },
@@ -439,6 +451,7 @@ function StudioContent({ controller, currentSessionId, onOpenSession, sessions =
       className={`vs-studio ${isHome ? 'vs-home-shell' : ''}`}
       data-scheme={state.scheme}
       data-layout={layout}
+      data-ui-style={uiStyle}
       data-immersive={isImmersive ? 'true' : undefined}
       lang={getLocale() === 'en' ? 'en' : 'zh-CN'}
     >
@@ -449,6 +462,17 @@ function StudioContent({ controller, currentSessionId, onOpenSession, sessions =
             <span><strong>{t('映流')}</strong><small>{t('DSH 影片首页')}</small></span>
           </button>
           <div className="vs-top-actions">
+            <SegmentedControl
+              compact
+              className="vs-style-switch"
+              label={t('界面风格')}
+              value={uiStyle}
+              onChange={setUiStyle}
+              options={[
+                { value: 'modern', label: t('现代') },
+                { value: 'classic', label: t('经典') },
+              ]}
+            />
             {state.snapshot?.project && <Button icon="arrow" onClick={controller.showStudio}>{t('继续上次工程 ↗')}</Button>}
             <Button icon="spark" title={t('打开媒体模型中心')} onClick={() => setHomeModal('media')}>{t('媒体模型')}</Button>
             <Button icon="settings" title={t('打开运行环境')} onClick={() => setHomeModal('environment')}>{t('环境设置')}</Button>
@@ -561,6 +585,8 @@ function StudioContent({ controller, currentSessionId, onOpenSession, sessions =
               onToolChange={setActiveTool}
               immersive={isImmersive}
               onToggleImmersive={() => setImmersiveCanvas(v => !v)}
+              uiStyle={uiStyle}
+              onToggleUiStyle={() => setUiStyle(uiStyle === 'modern' ? 'classic' : 'modern')}
               onCanvasChange={onCanvasChange}
               onGraphRemoved={onGraphRemoved}
               onImportFiles={files => void importFiles(files)}

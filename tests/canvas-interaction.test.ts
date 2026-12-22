@@ -324,3 +324,16 @@ test('unregistering a plugin invalidates its ports during wire gestures and quic
     assert.ok(!(await edges()).some((edge: any) => edge.fromPort === 'fixture-out'));
   });
 });
+
+test('switches between modern and classic UI styles and persists preference', { skip: !env.browserAvailable, timeout: 90_000 }, async () => {
+  await studio('scheme=dark&stageMode=canvas', async page => {
+    const root = page.locator('.vs-studio');
+    assert.equal(await root.getAttribute('data-ui-style'), 'modern');
+    await page.locator('.vs-style-chip').click();
+    await page.waitForFunction(() => document.querySelector('.vs-studio')?.getAttribute('data-ui-style') === 'classic');
+    assert.equal(await page.evaluate(() => localStorage.getItem('vs-ui-style')), '"classic"');
+    await page.locator('.vs-style-chip').click();
+    await page.waitForFunction(() => document.querySelector('.vs-studio')?.getAttribute('data-ui-style') === 'modern');
+    assert.equal(await page.evaluate(() => localStorage.getItem('vs-ui-style')), '"modern"');
+  });
+});
