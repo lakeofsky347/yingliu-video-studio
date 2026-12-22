@@ -3496,3 +3496,255 @@
 .vs-studio[data-immersive="true"] :is(.vs-assets-panel, .vs-properties, .vs-timeline, .vs-drawer) {
   display: none !important;
 }
+
+/* ==========================================================================
+   Translucent Frosted Glass Depth, Specular Edges & Lively Motion Layer
+   All rules strictly preserve DSH corner-shape, font-weight<=500 & hover guards.
+   ========================================================================== */
+.vs-studio {
+  --vs-ease-lively: cubic-bezier(0.16, 1, 0.3, 1);
+  --vs-ease-snap: cubic-bezier(0.34, 1.36, 0.64, 1);
+  --vs-glass-chrome: rgba(26, 27, 33, 0.72);
+  --vs-glass-panel: rgba(24, 25, 30, 0.66);
+  --vs-glass-card: rgba(36, 38, 45, 0.58);
+  --vs-glass-float: rgba(32, 34, 42, 0.7);
+  --vs-glass-node: rgba(32, 34, 41, 0.76);
+  --vs-glass-specular: inset 0 0.5px 0 rgba(255, 255, 255, 0.14), inset 0 -0.5px 0 rgba(0, 0, 0, 0.24);
+  --vs-glass-border: rgba(255, 255, 255, 0.11);
+  --vs-glass-blur: blur(22px) saturate(170%);
+  --vs-glass-blur-heavy: blur(32px) saturate(190%);
+  --vs-ambient-glow:
+    radial-gradient(960px 540px at 14% -8%, rgba(96, 165, 250, 0.13), transparent 62%),
+    radial-gradient(780px 500px at 88% 12%, rgba(167, 139, 250, 0.1), transparent 60%),
+    radial-gradient(680px 460px at 52% 108%, rgba(78, 209, 126, 0.06), transparent 64%);
+  background: var(--vs-ambient-glow), var(--vs-bg);
+}
+.vs-studio[data-scheme=light] {
+  --vs-glass-chrome: rgba(255, 255, 255, 0.72);
+  --vs-glass-panel: rgba(248, 250, 253, 0.68);
+  --vs-glass-card: rgba(255, 255, 255, 0.66);
+  --vs-glass-float: rgba(255, 255, 255, 0.76);
+  --vs-glass-node: rgba(255, 255, 255, 0.8);
+  --vs-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.94), inset 0 -0.5px 0 rgba(15, 23, 42, 0.05);
+  --vs-glass-border: rgba(15, 23, 42, 0.085);
+  --vs-glass-blur: blur(20px) saturate(165%);
+  --vs-glass-blur-heavy: blur(28px) saturate(185%);
+  --vs-ambient-glow:
+    radial-gradient(920px 520px at 14% -10%, rgba(65, 118, 230, 0.11), transparent 62%),
+    radial-gradient(780px 480px at 88% 8%, rgba(124, 58, 237, 0.08), transparent 58%),
+    radial-gradient(680px 440px at 50% 105%, rgba(34, 197, 94, 0.06), transparent 62%);
+  background: var(--vs-ambient-glow), var(--vs-bg);
+}
+
+/* Transparent stage so ambient light shows softly behind frosted panes */
+.vs-stage { background: transparent; }
+
+/* Frosted chrome & docked panes */
+.vs-header,
+.vs-topbar,
+.vs-stage-toolbar {
+  background: var(--vs-glass-chrome);
+  backdrop-filter: var(--vs-glass-blur);
+  -webkit-backdrop-filter: var(--vs-glass-blur);
+  box-shadow: var(--vs-glass-specular);
+}
+.vs-assets-panel,
+.vs-properties,
+.vs-timeline,
+.vs-drawer {
+  background: var(--vs-glass-panel);
+  backdrop-filter: var(--vs-glass-blur);
+  -webkit-backdrop-filter: var(--vs-glass-blur);
+}
+
+/* Subtle glass scroll wells & home cards */
+.vs-home-hero {
+  position: relative;
+}
+.vs-home-hero::after {
+  content: '';
+  position: absolute;
+  top: -12px;
+  right: 0;
+  width: min(380px, 42%);
+  height: 150px;
+  background-image: radial-gradient(color-mix(in srgb, var(--vs-accent) 42%, transparent) 1.2px, transparent 1.2px);
+  background-size: 16px 16px;
+  -webkit-mask-image: radial-gradient(ellipse at 72% 40%, #000 0%, transparent 72%);
+  mask-image: radial-gradient(ellipse at 72% 40%, #000 0%, transparent 72%);
+  opacity: 0.42;
+  pointer-events: none;
+}
+.vs-home-readiness > div,
+.vs-home-readiness > button,
+.vs-home-session,
+.vs-project-card {
+  background: var(--vs-glass-card);
+  backdrop-filter: var(--vs-glass-blur);
+  -webkit-backdrop-filter: var(--vs-glass-blur);
+  border-color: var(--vs-glass-border);
+  box-shadow: var(--vs-glass-specular), var(--vs-elev-soft);
+  transition: transform 200ms var(--vs-ease-lively), box-shadow 200ms var(--vs-ease-lively), border-color 160ms var(--vs-ease-out), background 160ms var(--vs-ease-out);
+}
+
+/* Frosted floating surfaces (heavy blur + crisp specular rim) */
+.vs-player,
+.vs-ic-dock,
+.vs-ic-multiselect,
+.vs-ic-quickbar,
+.vs-ic-popover,
+.vs-graph-legend,
+.vs-graph-navigation,
+.vs-graph-minimap,
+.vs-word-panel,
+.vs-menu {
+  background: var(--vs-glass-float);
+  backdrop-filter: var(--vs-glass-blur-heavy);
+  -webkit-backdrop-filter: var(--vs-glass-blur-heavy);
+  box-shadow: var(--vs-glass-specular), var(--dsw-elevation-high, var(--vs-elev-panel));
+}
+.vs-modal {
+  background: var(--vs-glass-float);
+  backdrop-filter: var(--vs-glass-blur-heavy);
+  -webkit-backdrop-filter: var(--vs-glass-blur-heavy);
+  box-shadow: var(--vs-glass-specular), var(--vs-elev-prominent);
+}
+.vs-toast {
+  background: rgba(38, 40, 46, 0.84);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.16), 0 12px 32px rgba(0, 0, 0, 0.22);
+}
+
+/* Frosted glass canvas nodes + soft spawn animation */
+.vs-ic-node {
+  background: var(--vs-glass-node);
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  border-color: var(--vs-glass-border);
+  box-shadow: var(--vs-glass-specular), var(--vs-elev-soft);
+  animation: vs-node-spawn 240ms var(--vs-ease-lively) both;
+  transition: box-shadow 180ms var(--vs-ease-lively), border-color 160ms var(--vs-ease-out), background 160ms var(--vs-ease-out);
+}
+.vs-ic-frame {
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+.vs-ic-frame-head {
+  background: var(--vs-glass-float);
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  box-shadow: var(--vs-glass-specular), var(--vs-elev-soft);
+}
+.vs-timeline-scroll {
+  background: color-mix(in srgb, var(--vs-sidebar) 58%, transparent);
+}
+.vs-prop-group,
+.vs-prop-fold {
+  background: color-mix(in srgb, var(--vs-glass-card) 82%, transparent);
+}
+
+/* Bit-particle overlay canvas (Studio-scoped, click-through) */
+.vs-bit-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 900;
+}
+
+/* Livelier tactile motion */
+.vs-seg-indicator {
+  box-shadow: var(--vs-glass-specular), var(--vs-elev-soft);
+  transition: transform 220ms var(--vs-ease-lively);
+}
+.vs-studio button {
+  transition: background var(--vs-dur-1) var(--vs-ease-out), border-color var(--vs-dur-1) var(--vs-ease-out), color var(--vs-dur-1) var(--vs-ease-out), transform 140ms var(--vs-ease-snap), box-shadow 180ms var(--vs-ease-lively);
+}
+.vs-studio button:active:not(:disabled) {
+  transform: scale(0.965);
+}
+.vs-studio .vs-primary,
+.vs-studio .vs-ic-action-primary {
+  position: relative;
+  overflow: hidden;
+}
+.vs-studio .vs-primary::after,
+.vs-studio .vs-ic-action-primary::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 22%, rgba(255, 255, 255, 0.24) 50%, transparent 78%);
+  transform: translateX(-130%);
+  pointer-events: none;
+}
+.vs-studio[data-scheme=light] .vs-primary::after {
+  background: linear-gradient(110deg, transparent 22%, rgba(255, 255, 255, 0.18) 50%, transparent 78%);
+}
+.vs-brandmark {
+  transition: background var(--vs-dur-1) var(--vs-ease-out), transform 220ms var(--vs-ease-snap), box-shadow 220ms var(--vs-ease-lively);
+}
+.vs-studio .vs-clip,
+.vs-studio .vs-keyframe,
+.vs-studio .vs-asset {
+  transition: transform 180ms var(--vs-ease-lively), border-color 150ms var(--vs-ease-out), background 150ms var(--vs-ease-out), box-shadow 180ms var(--vs-ease-lively);
+}
+.vs-ic-edge-active {
+  animation: vs-flow-dash 1.2s linear infinite;
+}
+
+@media (hover: hover) {
+  .vs-studio .vs-primary:hover:not(:disabled),
+  .vs-studio .vs-ic-action-primary:hover:not(:disabled) {
+    transform: translateY(-1px);
+    box-shadow: 0 6px 18px color-mix(in srgb, var(--vs-accent) 24%, transparent);
+  }
+  .vs-studio .vs-primary:hover:not(:disabled)::after,
+  .vs-studio .vs-ic-action-primary:hover:not(:disabled)::after {
+    transform: translateX(130%);
+    transition: transform 520ms var(--vs-ease-lively);
+  }
+  .vs-brand-home:hover .vs-brandmark {
+    transform: translateY(-1px) scale(1.06);
+    box-shadow: 0 6px 16px color-mix(in srgb, var(--vs-accent) 22%, transparent);
+  }
+  .vs-project-card:hover {
+    transform: translateY(-2.5px);
+    border-color: color-mix(in srgb, var(--vs-accent) 34%, var(--vs-glass-border));
+    box-shadow: var(--vs-glass-specular), 0 14px 32px rgba(0, 0, 0, 0.14);
+  }
+  .vs-home-readiness > button:hover {
+    transform: translateY(-1.5px);
+    border-color: color-mix(in srgb, var(--vs-accent) 32%, var(--vs-glass-border));
+  }
+  .vs-studio .vs-ic-node:hover:not(.is-selected) {
+    border-color: color-mix(in srgb, var(--vs-accent) 44%, var(--vs-glass-border));
+    box-shadow: var(--vs-glass-specular), 0 10px 26px rgba(0, 0, 0, 0.16);
+  }
+  .vs-studio .vs-ic-dock button:hover:not(:disabled) {
+    transform: scale(1.08);
+  }
+  .vs-studio .vs-clip:hover:not(:disabled) {
+    transform: translateY(-1.5px);
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.12);
+  }
+  .vs-studio .vs-keyframe:hover:not(:disabled) {
+    transform: translateY(-1.5px);
+  }
+  .vs-studio .vs-asset:hover:not(:disabled) {
+    transform: translateX(2px);
+  }
+}
+
+@keyframes vs-node-spawn {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vs-bit-layer { display: none; }
+  .vs-ic-node { animation: none; }
+  .vs-studio .vs-primary::after,
+  .vs-studio .vs-ic-action-primary::after { display: none; }
+}

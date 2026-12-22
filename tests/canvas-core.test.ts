@@ -13,6 +13,7 @@ import {
 } from '../src/core/canvas.ts';
 import { CANVAS_NODE_TYPES, CANVAS_SEQUENCE_NODE_ID } from '../src/shared/canvas-types.ts';
 import { CanvasPluginRegistry } from '../src/client/canvas/registry.ts';
+import { createBitBurst, stepBitParticles } from '../src/client/canvas/bit-particles.ts';
 import { autoArrangeCanvas, alignNodes } from '../src/client/canvas/snap.ts';
 
 test('readCanvasDocument synthesizes valid CanvasDocumentV1 from legacy project without mutation', () => {
@@ -142,4 +143,19 @@ test('CanvasPluginRegistry supports dynamic packs and drop-wire port compatibili
   assert.equal(matches[0]!.plugin.type, 'test/image-filter');
   unregister();
   assert.equal(reg.compatibleNodesForPort('image', 'output', canvas, project).length, 0);
+});
+
+test('bit-particle micro-engine creates, decays, and expires particles cleanly without NaN', () => {
+  const burst = createBitBurst(120, 80, { count: 14, speed: 0.2, lifeMs: 300 });
+  assert.equal(burst.length, 14);
+  for (const p of burst) {
+    assert.ok(Number.isFinite(p.x) && Number.isFinite(p.y));
+    assert.ok(p.size >= 2 && p.size <= 4);
+  }
+  const mid = stepBitParticles(burst, 40);
+  assert.ok(mid.length > 0);
+  assert.ok(mid.every(p => p.alpha >= 0 && p.alpha <= 1 && Number.isFinite(p.x) && Number.isFinite(p.y)));
+  let live = mid;
+  for (let i = 0; i < 20; i++) live = stepBitParticles(live, 50);
+  assert.equal(live.length, 0, 'all bit particles expire cleanly so idle CPU drops to 0%');
 });

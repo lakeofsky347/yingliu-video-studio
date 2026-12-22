@@ -54,6 +54,7 @@ import {
 import { Minimap } from './Minimap.tsx';
 import { defaultCanvasRegistry, type CanvasPluginRegistry } from './registry.ts';
 import { alignNodes, autoArrangeCanvas, computeAlignmentSnap, type AlignmentGuide } from './snap.ts';
+import { createBitBurst, defaultBitPalette, drawBitParticles, stepBitParticles, type BitParticle } from './bit-particles.ts';
 
 export type CanvasToolId = 'select' | 'hand' | 'frame' | 'note' | 'comment';
 
@@ -213,6 +214,14 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
   cameraRef.current = camera;
   const animRef = useRef(0);
   const initFittedRef = useRef<string | null>(null);
+  const pointerWorldRef = useRef<{ x: number; y: number; active: boolean; fade: number }>({ x: 0, y: 0, active: false, fade: 0 });
+  const bitParticlesRef = useRef<BitParticle[]>([]);
+  const fxRafRef = useRef(0);
+  const fxLastTimeRef = useRef(0);
+  const sizeRef = useRef(size);
+  sizeRef.current = size;
+  const schemeRef = useRef(scheme);
+  schemeRef.current = scheme;
 
   // Local transient canvas state for silky 60fps dragging before committing to project save
   const baseCanvas = useMemo(() => reconcileCanvasWithProject(project), [project]);
@@ -358,72 +367,176 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     else animateTo(computeFitCamera(baseCanvas.nodes, baseCanvas.frames, size.width, size.height), false);
   }, [project.id, size.width, size.height, baseCanvas.nodes, baseCanvas.frames, applyCamera, animateTo]);
 
-  // Draw crisp architectural dot matrix background on DPR-scaled <canvas> ONLY when camera/size/scheme changes
-  useEffect(() => {
+  // Draw crisp architectural dot matrix + atmospheric tint + cursor-reactive bit grid + event bit bursts.
+  const drawBgCanvas = useCallback(() => {
     const el = bgCanvasRef.current;
     if (!el) return;
+    const curSize = sizeRef.current;
+    const curCam = cameraRef.current;
+    const isLight = schemeRef.current === 'light';
     const dpr = Math.max(1, window.devicePixelRatio || 1);
-    if (el.width !== Math.round(size.width * dpr) || el.height !== Math.round(size.height * dpr)) {
-      el.width = Math.round(size.width * dpr);
-      el.height = Math.round(size.height * dpr);
+    const targetW = Math.round(curSize.width * dpr);
+    const targetH = Math.round(curSize.height * dpr);
+    if (el.width !== targetW || el.height !== targetH) {
+      el.width = targetW;
+      el.height = targetH;
     }
     const ctx = el.getContext('2d');
     if (!ctx) return;
-    const isLight = scheme === 'light';
-    const bg = isLight ? 'rgb(245, 246, 247)' : 'rgb(19, 20, 22)';
-    const dotMinor = isLight ? 'rgba(15, 17, 21, 0.085)' : 'rgba(255, 255, 255, 0.075)';
-    const dotMajor = isLight ? 'rgba(15, 17, 21, 0.16)' : 'rgba(255, 255, 255, 0.14)';
+
+    const bg = isLight ? 'rgb(243, 245, 250)' : 'rgb(16, 17, 21)';
+    const dotMinor = isLight ? 'rgba(15, 23, 42, 0.085)' : 'rgba(255, 255, 255, 0.07)';
+    const dotMajor = isLight ? 'rgba(15, 23, 42, 0.16)' : 'rgba(255, 255, 255, 0.14)';
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, size.width, size.height);
+    ctx.fillRect(0, 0, curSize.width, curSize.height);
 
-    const scale = camera.zoom;
-    if (scale < 0.25) return;
+    // Subtle luminous atmospheric washes so frosted cards & HUD visibly refract depth
+    const g1 = ctx.createRadialGradient(curSize.width * 0.18, curSize.height * 0.14, 10, curSize.width * 0.18, curSize.height * 0.14, Math.max(curSize.width, curSize.height) * 0.58);
+    g1.addColorStop(0, isLight ? 'rgba(65, 118, 230, 0.095)' : 'rgba(96, 165, 250, 0.11)');
+    g1.addColorStop(1, 'transparent');
+    ctx.fillStyle = g1;
+    ctx.fillRect(0, 0, curSize.width, curSize.height);
 
-    const minX = -camera.x / scale;
-    const minY = -camera.y / scale;
-    const maxX = minX + size.width / scale;
-    const maxY = minY + size.height / scale;
+    const g2 = ctx.createRadialGradient(curSize.width * 0.84, curSize.height * 0.82, 10, curSize.width * 0.84, curSize.height * 0.82, Math.max(curSize.width, curSize.height) * 0.52);
+    g2.addColorStop(0, isLight ? 'rgba(124, 58, 237, 0.075)' : 'rgba(167, 139, 250, 0.085)');
+    g2.addColorStop(1, 'transparent');
+    ctx.fillStyle = g2;
+    ctx.fillRect(0, 0, curSize.width, curSize.height);
 
-    ctx.save();
-    ctx.translate(camera.x, camera.y);
-    ctx.scale(scale, scale);
+    const scale = curCam.zoom;
+    if (scale >= 0.25) {
+      const minX = -curCam.x / scale;
+      const minY = -curCam.y / scale;
+      const maxX = minX + curSize.width / scale;
+      const maxY = minY + curSize.height / scale;
 
-    const gap = 24;
-    const majorGap = 96;
-    if (scale >= 0.42) {
-      const r = Math.max(0.85, 1.0 / scale);
-      ctx.fillStyle = dotMinor;
-      const x0 = Math.floor(minX / gap) * gap;
-      const y0 = Math.floor(minY / gap) * gap;
-      for (let x = x0; x <= maxX; x += gap) {
-        for (let y = y0; y <= maxY; y += gap) {
-          if (x % majorGap === 0 && y % majorGap === 0) continue;
-          ctx.beginPath();
-          ctx.arc(x, y, r, 0, Math.PI * 2);
-          ctx.fill();
+      ctx.save();
+      ctx.translate(curCam.x, curCam.y);
+      ctx.scale(scale, scale);
+
+      const gap = 24;
+      const majorGap = 96;
+      const pointer = pointerWorldRef.current;
+      const bitRadius = 152;
+      const bitRadiusSq = bitRadius * bitRadius;
+      const showBits = pointer.fade > 0.02 && !reducedMotion();
+
+      if (scale >= 0.42) {
+        const r = Math.max(0.85, 1.0 / scale);
+        ctx.fillStyle = dotMinor;
+        const x0 = Math.floor(minX / gap) * gap;
+        const y0 = Math.floor(minY / gap) * gap;
+        for (let x = x0; x <= maxX; x += gap) {
+          for (let y = y0; y <= maxY; y += gap) {
+            if (x % majorGap === 0 && y % majorGap === 0) continue;
+            ctx.beginPath();
+            ctx.arc(x, y, r, 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
       }
-    }
 
-    const mx0 = Math.floor(minX / majorGap) * majorGap;
-    const my0 = Math.floor(minY / majorGap) * majorGap;
-    const arm = Math.max(2.2, 3 / scale);
-    ctx.strokeStyle = dotMajor;
-    ctx.lineWidth = Math.max(0.85, 0.9 / scale);
-    ctx.beginPath();
-    for (let x = mx0; x <= maxX; x += majorGap) {
-      for (let y = my0; y <= maxY; y += majorGap) {
-        ctx.moveTo(x - arm, y);
-        ctx.lineTo(x + arm, y);
-        ctx.moveTo(x, y - arm);
-        ctx.lineTo(x, y + arm);
+      const mx0 = Math.floor(minX / majorGap) * majorGap;
+      const my0 = Math.floor(minY / majorGap) * majorGap;
+      const arm = Math.max(2.2, 3 / scale);
+      ctx.strokeStyle = dotMajor;
+      ctx.lineWidth = Math.max(0.85, 0.9 / scale);
+      ctx.beginPath();
+      for (let x = mx0; x <= maxX; x += majorGap) {
+        for (let y = my0; y <= maxY; y += majorGap) {
+          ctx.moveTo(x - arm, y);
+          ctx.lineTo(x + arm, y);
+          ctx.moveTo(x, y - arm);
+          ctx.lineTo(x, y + arm);
+        }
       }
+      ctx.stroke();
+
+      // Cursor-reactive digital bit matrix (crisp squares tinted in DSH accent harmonics)
+      if (showBits && scale >= 0.34) {
+        const bx0 = Math.floor((pointer.x - bitRadius) / gap) * gap;
+        const bx1 = Math.ceil((pointer.x + bitRadius) / gap) * gap;
+        const by0 = Math.floor((pointer.y - bitRadius) / gap) * gap;
+        const by1 = Math.ceil((pointer.y + bitRadius) / gap) * gap;
+        const accentA = isLight ? 'rgb(65, 118, 230)' : 'rgb(122, 170, 255)';
+        const accentB = isLight ? 'rgb(124, 58, 237)' : 'rgb(167, 139, 250)';
+        for (let x = bx0; x <= bx1; x += gap) {
+          for (let y = by0; y <= by1; y += gap) {
+            const dx = x - pointer.x;
+            const dy = y - pointer.y;
+            const dSq = dx * dx + dy * dy;
+            if (dSq >= bitRadiusSq) continue;
+            const ratio = 1 - Math.sqrt(dSq) / bitRadius;
+            const strength = ratio * ratio * pointer.fade;
+            if (strength < 0.04) continue;
+            const isMajor = x % majorGap === 0 && y % majorGap === 0;
+            const sq = (isMajor ? 4.2 : 2.2 + strength * 2.1) / Math.max(0.55, Math.min(1.4, scale));
+            ctx.globalAlpha = Math.min(0.85, strength * (isLight ? 0.58 : 0.78));
+            ctx.fillStyle = ((x / gap + y / gap) & 1) === 0 ? accentA : accentB;
+            ctx.fillRect(x - sq / 2, y - sq / 2, sq, sq);
+          }
+        }
+        ctx.globalAlpha = 1;
+      }
+
+      // Render world-space event bit bursts cleanly over grid
+      if (bitParticlesRef.current.length > 0) {
+        drawBitParticles(ctx, bitParticlesRef.current);
+      }
+
+      ctx.restore();
     }
-    ctx.stroke();
-    ctx.restore();
-  }, [camera, size.width, size.height, scheme]);
+  }, []);
+
+  const scheduleFxLoop = useCallback(() => {
+    if (fxRafRef.current || typeof requestAnimationFrame !== 'function') return;
+    fxLastTimeRef.current = performance.now();
+    const step = (now: number) => {
+      const dt = Math.min(48, Math.max(0, now - fxLastTimeRef.current));
+      fxLastTimeRef.current = now;
+      const pointer = pointerWorldRef.current;
+      if (pointer.active) {
+        pointer.fade = Math.min(1, pointer.fade + dt / 120);
+      } else {
+        pointer.fade = Math.max(0, pointer.fade - dt / 360);
+      }
+      if (bitParticlesRef.current.length > 0) {
+        bitParticlesRef.current = stepBitParticles(bitParticlesRef.current, dt);
+      }
+      drawBgCanvas();
+      const needsMore = bitParticlesRef.current.length > 0 || (pointer.active ? pointer.fade < 0.99 : pointer.fade > 0.01);
+      fxRafRef.current = needsMore ? requestAnimationFrame(step) : 0;
+    };
+    fxRafRef.current = requestAnimationFrame(step);
+  }, [drawBgCanvas]);
+
+  const spawnCanvasBits = useCallback(
+    (worldX: number, worldY: number, opts?: { count?: number; colors?: readonly string[]; speed?: number }) => {
+      if (reducedMotion()) return;
+      const burst = createBitBurst(worldX, worldY, {
+        count: opts?.count ?? 14,
+        speed: opts?.speed ?? 0.19,
+        sizeMin: 3,
+        sizeMax: 5,
+        lifeMs: 520,
+        colors: opts?.colors ?? defaultBitPalette(schemeRef.current),
+      });
+      bitParticlesRef.current = [...bitParticlesRef.current.slice(-160), ...burst];
+      scheduleFxLoop();
+    },
+    [scheduleFxLoop],
+  );
+
+  useEffect(() => {
+    drawBgCanvas();
+  }, [camera, size.width, size.height, scheme, drawBgCanvas]);
+
+  useEffect(() => () => {
+    if (fxRafRef.current) cancelAnimationFrame(fxRafRef.current);
+    fxRafRef.current = 0;
+  }, []);
 
   // Project commit helpers
   const commitCanvas = useCallback(
@@ -581,9 +694,10 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       commitCanvas(next, { syncSequence: false, syncBindings: true });
       setSelectedSet(new Set([id]));
       onSelect(id);
+      spawnCanvasBits(node.x + node.width / 2, node.y + node.height / 2, { count: 14 });
       return id;
     },
-    [commitCanvas, locked, onSelect, project, registry],
+    [commitCanvas, locked, onSelect, project, registry, spawnCanvasBits],
   );
 
   const spawnNodes = useCallback(
@@ -622,8 +736,9 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       }
       commitCanvas(next, { syncSequence: false, syncBindings: false });
       setEditingFrameId(frame.id);
+      spawnCanvasBits(frame.x + frame.width / 2, frame.y + frame.height / 2, { count: 16, speed: 0.24 });
     },
-    [commitCanvas, locked, selectedSet, size.height, size.width],
+    [commitCanvas, locked, selectedSet, size.height, size.width, spawnCanvasBits],
   );
 
   const packSubgraph = useCallback(() => {
@@ -663,8 +778,10 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     if (locked) return;
     const arranged = autoArrangeCanvas(liveCanvasRef.current, project.shotOrder);
     commitCanvas(arranged, { syncSequence: false, syncBindings: false });
+    const c = screenToWorld(size.width / 2, size.height / 2, cameraRef.current);
+    spawnCanvasBits(c.x, c.y, { count: 14, speed: 0.26 });
     requestAnimationFrame(() => animateTo(computeFitCamera(arranged.nodes, arranged.frames, size.width, size.height)));
-  }, [animateTo, commitCanvas, locked, project.shotOrder, size.height, size.width]);
+  }, [animateTo, commitCanvas, locked, project.shotOrder, size.height, size.width, spawnCanvasBits]);
 
   // Expose imperative handle
   useImperativeHandle(
@@ -1251,6 +1368,8 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
         if (!next.edges.some(e => e.id === eid)) {
           next.edges.push({ id: eid, fromNode, fromPort, toNode, toPort, kind, role });
           commitCanvas(next, { syncSequence: role === 'sequence', syncBindings: true });
+          const colorHint = kind === 'shot' ? ['rgb(78, 209, 126)', 'rgb(122, 170, 255)'] : kind === 'image' ? ['rgb(96, 165, 250)', 'rgb(122, 170, 255)'] : ['rgb(167, 139, 250)', 'rgb(122, 170, 255)'];
+          spawnCanvasBits(target.x, target.y, { count: 10, colors: colorHint, speed: 0.16 });
         }
       } else {
         // Drop-wire-to-create: open filtered quick-add node menu at drop point
@@ -1400,6 +1519,20 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       data-lod={lod}
       style={{ cursor: cursorMode }}
       onPointerDown={handleBackgroundPointerDown}
+      onPointerMove={e => {
+        if (reducedMotion()) return;
+        const rect = shellRef.current?.getBoundingClientRect();
+        if (!rect) return;
+        const w = screenToWorld(e.clientX - rect.left, e.clientY - rect.top, cameraRef.current);
+        pointerWorldRef.current.x = w.x;
+        pointerWorldRef.current.y = w.y;
+        pointerWorldRef.current.active = true;
+        scheduleFxLoop();
+      }}
+      onPointerLeave={() => {
+        pointerWorldRef.current.active = false;
+        if (pointerWorldRef.current.fade > 0.01) scheduleFxLoop();
+      }}
       onDoubleClick={handleDoubleClick}
       onContextMenu={handleContextMenu}
       onDragOver={handleDragOver}

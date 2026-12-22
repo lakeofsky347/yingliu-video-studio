@@ -24,6 +24,7 @@ import { SourceEditor } from './SourceEditor.tsx';
 import { VideoStudioIcon } from './VideoStudioIcon.tsx';
 import { Button, Icon, IconButton } from './icons.tsx';
 import { ConfirmationScope, ConfirmHost, PopoverHost, Toasts, useCancelConfirmation, useConfirmAction } from './Feedback.tsx';
+import { BitSparkLayer } from './BitSparkLayer.tsx';
 import { createToastStore } from './toast-store.ts';
 import { AssetsPanel } from './AssetsPanel.tsx';
 import { PropertiesPanel } from './PropertiesPanel.tsx';
@@ -670,6 +671,7 @@ function StudioContent({ controller, currentSessionId, onOpenSession, sessions =
           </ul>
         </Dialog>
       )}
+      <BitSparkLayer studioRef={studioRef} scheme={state.scheme} />
       <PopoverHost />
       <ConfirmHost />
       <Toasts store={toasts} />
