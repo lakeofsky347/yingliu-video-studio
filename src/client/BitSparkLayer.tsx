@@ -10,7 +10,7 @@ import {
 } from './canvas/bit-particles.ts';
 
 const LIVELY_SELECTOR =
-  '.vs-primary, .vs-word-trigger, .vs-stepper button, .vs-ic-dock button, .vs-segmented > button, .vs-clip, .vs-ic-action-primary, .vs-project-cover';
+  '.vs-primary, .vs-word-trigger, .vs-stepper button, .vs-ic-dock button, .vs-segmented > button, .vs-clip, .vs-ic-action-primary, .vs-project-cover, .vs-drawer .vs-tabs > button, .vs-graph-navigation button, .vs-iconbutton, .vs-save-chip';
 
 const reducedMotion = () =>
   typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -89,11 +89,11 @@ export function BitSparkLayer({
       const y = clientY - rect.top;
       if (x < -12 || y < -12 || x > rect.width + 12 || y > rect.height + 12) return;
       const burst = createBitBurst(x, y, {
-        count: 8,
-        speed: 0.125,
+        count: 10,
+        speed: 0.15,
         sizeMin: 2,
-        sizeMax: 3,
-        lifeMs: 420,
+        sizeMax: 4,
+        lifeMs: 460,
         colors: defaultBitPalette(schemeRef.current),
         ...options,
       });
@@ -111,7 +111,7 @@ export function BitSparkLayer({
       const hit = target.closest(LIVELY_SELECTOR);
       if (!hit || hit.hasAttribute('disabled') || hit.getAttribute('aria-disabled') === 'true') return;
       const isPrimary = hit.classList.contains('vs-primary') || hit.classList.contains('vs-ic-action-primary');
-      spawnAt(e.clientX, e.clientY, isPrimary ? { count: 11, speed: 0.145, sizeMax: 4, lifeMs: 480 } : undefined);
+      spawnAt(e.clientX, e.clientY, isPrimary ? { count: 14, speed: 0.175, sizeMax: 4, lifeMs: 520 } : undefined);
     };
 
     const unsubscribe = subscribeStudioBitBurst(event => {

@@ -393,17 +393,25 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     ctx.fillRect(0, 0, curSize.width, curSize.height);
 
     // Subtle luminous atmospheric washes so frosted cards & HUD visibly refract depth
-    const g1 = ctx.createRadialGradient(curSize.width * 0.18, curSize.height * 0.14, 10, curSize.width * 0.18, curSize.height * 0.14, Math.max(curSize.width, curSize.height) * 0.58);
-    g1.addColorStop(0, isLight ? 'rgba(65, 118, 230, 0.095)' : 'rgba(96, 165, 250, 0.11)');
+    const g1 = ctx.createRadialGradient(curSize.width * 0.18, curSize.height * 0.14, 10, curSize.width * 0.18, curSize.height * 0.14, Math.max(curSize.width, curSize.height) * 0.6);
+    g1.addColorStop(0, isLight ? 'rgba(65, 118, 230, 0.14)' : 'rgba(96, 165, 250, 0.16)');
     g1.addColorStop(1, 'transparent');
     ctx.fillStyle = g1;
     ctx.fillRect(0, 0, curSize.width, curSize.height);
 
-    const g2 = ctx.createRadialGradient(curSize.width * 0.84, curSize.height * 0.82, 10, curSize.width * 0.84, curSize.height * 0.82, Math.max(curSize.width, curSize.height) * 0.52);
-    g2.addColorStop(0, isLight ? 'rgba(124, 58, 237, 0.075)' : 'rgba(167, 139, 250, 0.085)');
+    const g2 = ctx.createRadialGradient(curSize.width * 0.84, curSize.height * 0.82, 10, curSize.width * 0.84, curSize.height * 0.82, Math.max(curSize.width, curSize.height) * 0.56);
+    g2.addColorStop(0, isLight ? 'rgba(124, 58, 237, 0.11)' : 'rgba(167, 139, 250, 0.13)');
     g2.addColorStop(1, 'transparent');
     ctx.fillStyle = g2;
     ctx.fillRect(0, 0, curSize.width, curSize.height);
+
+    if (isLight) {
+      const g3 = ctx.createRadialGradient(curSize.width * 0.52, curSize.height * 0.92, 10, curSize.width * 0.52, curSize.height * 0.92, Math.max(curSize.width, curSize.height) * 0.44);
+      g3.addColorStop(0, 'rgba(34, 197, 94, 0.07)');
+      g3.addColorStop(1, 'transparent');
+      ctx.fillStyle = g3;
+      ctx.fillRect(0, 0, curSize.width, curSize.height);
+    }
 
     const scale = curCam.zoom;
     if (scale >= 0.25) {
@@ -419,7 +427,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       const gap = 24;
       const majorGap = 96;
       const pointer = pointerWorldRef.current;
-      const bitRadius = 152;
+      const bitRadius = 188;
       const bitRadiusSq = bitRadius * bitRadius;
       const showBits = pointer.fade > 0.02 && !reducedMotion();
 
@@ -472,10 +480,16 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
             const strength = ratio * ratio * pointer.fade;
             if (strength < 0.04) continue;
             const isMajor = x % majorGap === 0 && y % majorGap === 0;
-            const sq = (isMajor ? 4.2 : 2.2 + strength * 2.1) / Math.max(0.55, Math.min(1.4, scale));
-            ctx.globalAlpha = Math.min(0.85, strength * (isLight ? 0.58 : 0.78));
+            const sq = (isMajor ? 4.8 : 2.5 + strength * 2.4) / Math.max(0.55, Math.min(1.4, scale));
+            ctx.globalAlpha = Math.min(0.92, strength * (isLight ? 0.68 : 0.88));
             ctx.fillStyle = ((x / gap + y / gap) & 1) === 0 ? accentA : accentB;
             ctx.fillRect(x - sq / 2, y - sq / 2, sq, sq);
+            if (isMajor && strength > 0.25) {
+              const armBit = sq * 1.45;
+              ctx.globalAlpha = Math.min(0.55, strength * 0.55);
+              ctx.fillRect(x - armBit, y - 0.5, armBit * 2, 1);
+              ctx.fillRect(x - 0.5, y - armBit, 1, armBit * 2);
+            }
           }
         }
         ctx.globalAlpha = 1;
@@ -498,9 +512,9 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       fxLastTimeRef.current = now;
       const pointer = pointerWorldRef.current;
       if (pointer.active) {
-        pointer.fade = Math.min(1, pointer.fade + dt / 120);
+        pointer.fade = Math.min(1, pointer.fade + dt / 110);
       } else {
-        pointer.fade = Math.max(0, pointer.fade - dt / 360);
+        pointer.fade = Math.max(0, pointer.fade - dt / 440);
       }
       if (bitParticlesRef.current.length > 0) {
         bitParticlesRef.current = stepBitParticles(bitParticlesRef.current, dt);
@@ -694,7 +708,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       commitCanvas(next, { syncSequence: false, syncBindings: true });
       setSelectedSet(new Set([id]));
       onSelect(id);
-      spawnCanvasBits(node.x + node.width / 2, node.y + node.height / 2, { count: 14 });
+      spawnCanvasBits(node.x + node.width / 2, node.y + node.height / 2, { count: 18, speed: 0.23 });
       return id;
     },
     [commitCanvas, locked, onSelect, project, registry, spawnCanvasBits],
@@ -736,7 +750,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
       }
       commitCanvas(next, { syncSequence: false, syncBindings: false });
       setEditingFrameId(frame.id);
-      spawnCanvasBits(frame.x + frame.width / 2, frame.y + frame.height / 2, { count: 16, speed: 0.24 });
+      spawnCanvasBits(frame.x + frame.width / 2, frame.y + frame.height / 2, { count: 20, speed: 0.27 });
     },
     [commitCanvas, locked, selectedSet, size.height, size.width, spawnCanvasBits],
   );
@@ -779,7 +793,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
     const arranged = autoArrangeCanvas(liveCanvasRef.current, project.shotOrder);
     commitCanvas(arranged, { syncSequence: false, syncBindings: false });
     const c = screenToWorld(size.width / 2, size.height / 2, cameraRef.current);
-    spawnCanvasBits(c.x, c.y, { count: 14, speed: 0.26 });
+    spawnCanvasBits(c.x, c.y, { count: 18, speed: 0.28 });
     requestAnimationFrame(() => animateTo(computeFitCamera(arranged.nodes, arranged.frames, size.width, size.height)));
   }, [animateTo, commitCanvas, locked, project.shotOrder, size.height, size.width, spawnCanvasBits]);
 
@@ -1369,7 +1383,7 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
           next.edges.push({ id: eid, fromNode, fromPort, toNode, toPort, kind, role });
           commitCanvas(next, { syncSequence: role === 'sequence', syncBindings: true });
           const colorHint = kind === 'shot' ? ['rgb(78, 209, 126)', 'rgb(122, 170, 255)'] : kind === 'image' ? ['rgb(96, 165, 250)', 'rgb(122, 170, 255)'] : ['rgb(167, 139, 250)', 'rgb(122, 170, 255)'];
-          spawnCanvasBits(target.x, target.y, { count: 10, colors: colorHint, speed: 0.16 });
+          spawnCanvasBits(target.x, target.y, { count: 14, colors: colorHint, speed: 0.2 });
         }
       } else {
         // Drop-wire-to-create: open filtered quick-add node menu at drop point
@@ -1633,6 +1647,18 @@ export const InfiniteCanvas = forwardRef<InfiniteCanvasHandle, InfiniteCanvasPro
                     fill="none"
                     strokeLinecap="round"
                     className="vs-ic-flow-pulse"
+                  />
+                )}
+                {isSeq && !isFlowing && (
+                  <path
+                    d={d}
+                    stroke={stroke}
+                    strokeWidth={2.4}
+                    strokeDasharray="3 39"
+                    strokeOpacity={0.75}
+                    fill="none"
+                    strokeLinecap="butt"
+                    className="vs-ic-seq-bit-stream"
                   />
                 )}
                 {isSeq && lod !== 'micro' && (
