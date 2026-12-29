@@ -86,6 +86,8 @@ const projects=[
 ];
 const api:StudioApi={async call<T>(endpoint:string,payload:any={}):Promise<T>{
   calls.push({endpoint,payload});
+  const gate=(window as any).harnessGate?.[endpoint];
+  if(gate){delete (window as any).harnessGate[endpoint];await gate;}
   await new Promise(resolve=>setTimeout(resolve,(window as any).harnessDelay?.[endpoint]??(endpoint==='save'?60:20)));
   switch(endpoint){
     case 'catalog':case 'current':case 'focus':case 'open':return snapshot() as T;

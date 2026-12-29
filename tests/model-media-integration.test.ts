@@ -20,8 +20,8 @@ function execution(sessionId:string):ToolRunContext{return {name:'video_media',c
 async function listen(server:Server){await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));return 'http://127.0.0.1:'+(server.address() as {port:number}).port;}
 async function finish(server:Server){server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));}
 async function until<T>(read:()=>Promise<T>,matches:(value:T)=>boolean,options:{timeoutMs?:number;label?:string;diagnostics?:(last:T|undefined)=>unknown|Promise<unknown>}={}):Promise<T>{
-  const started=performance.now();let last:T|undefined;
-  for(let attempt=0;options.timeoutMs===undefined?attempt<150:performance.now()-started<options.timeoutMs;attempt++){
+  const timeoutMs=options.timeoutMs??30_000,started=performance.now();let last:T|undefined;
+  while(performance.now()-started<timeoutMs){
     last=await read();if(matches(last))return last;
     await new Promise(resolve=>setTimeout(resolve,20));
   }

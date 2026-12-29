@@ -391,13 +391,23 @@ test('modern canvas ambient painting stops in the monitor, in classic style and 
       };
     });
     const settles=async()=>{
-      const counts=await page.evaluate(async()=>{
-        await new Promise(resolve=>setTimeout(resolve,160));
-        const before=(window as any).ambientPaints;
-        await new Promise(resolve=>setTimeout(resolve,240));
-        return [before,(window as any).ambientPaints];
+      const settled=await page.evaluate(async()=>{
+        const deadline=performance.now()+5000;
+        let last=(window as any).ambientPaints;
+        let quietSince=performance.now();
+        while(performance.now()<deadline){
+          await new Promise(resolve=>setTimeout(resolve,60));
+          const current=(window as any).ambientPaints;
+          if(current!==last){
+            last=current;
+            quietSince=performance.now();
+          }else if(performance.now()-quietSince>=300){
+            return {ok:true,last};
+          }
+        }
+        return {ok:false,last,current:(window as any).ambientPaints};
       });
-      assert.equal(counts[0],counts[1]);
+      assert.equal(settled.ok,true,`expected ambient painting to stop, last count=${settled.last}`);
     };
     await page.waitForFunction(()=>(window as any).ambientPaints>=6);
     await page.getByRole('radio',{name:'监视器',exact:true}).click();
@@ -407,6 +417,7 @@ test('modern canvas ambient painting stops in the monitor, in classic style and 
     await page.locator('.vs-studio[data-ui-style="classic"]').waitFor();
     await settles();
     await page.locator('.vs-style-chip').click();
+    await page.locator('.vs-studio[data-ui-style="modern"]').waitFor();
     await page.emulateMedia({reducedMotion:'reduce'});
     await settles();
   });

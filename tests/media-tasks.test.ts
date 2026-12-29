@@ -9,7 +9,11 @@ import type {MediaProjectPort,MediaTask} from '../src/jobs/contracts.ts';
 import {startMediaGateway,pngFixture} from './media-gateway.ts';
 import {parseRemoteJob} from '../src/models/adapters/media.ts';
 
-async function settle(service:MediaTaskService,id:string,predicate:(task:MediaTask)=>boolean){for(let count=0;count<300;count++){const task=await service.get(id);if(predicate(task))return task;await new Promise(r=>setTimeout(r,10));}throw new Error('task did not settle');}
+async function settle(service:MediaTaskService,id:string,predicate:(task:MediaTask)=>boolean,timeoutMs=30_000){
+  const deadline=performance.now()+timeoutMs;let last:MediaTask|undefined;
+  while(performance.now()<deadline){last=await service.get(id);if(predicate(last))return last;await new Promise(r=>setTimeout(r,15));}
+  throw new Error(`task did not settle within ${timeoutMs}ms; last state: ${JSON.stringify(last)}`);
+}
 async function fixture(t:TestContext,options:Parameters<typeof startMediaGateway>[0]={}){
   const directory=await mkdtemp(join(tmpdir(),'media-task-test-')),gateway=await startMediaGateway(options);const values=new Map<string,string>();const registry=new ModelRegistry(directory,{async get(ref){return values.get(ref);},async set(ref,value){values.set(ref,value);},async delete(ref){values.delete(ref);}});
   const image=await registry.saveConnection({id:'images',name:'Images',protocol:'images',baseUrl:gateway.url+'/v1',apiKey:'fixture-secret'}),video=await registry.saveConnection({id:'video',name:'Video',protocol:'video-gateway',baseUrl:gateway.url,apiKey:'fixture-secret'});

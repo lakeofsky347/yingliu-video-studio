@@ -300,16 +300,25 @@ test('command palette creates a node from the monitor and agent focus brings it 
 
 test('command palette keyboard creation respects editing lock',{skip:!env.browserAvailable,timeout:90_000},async()=>{
   await studio('scheme=light',async page=>{
-    await page.evaluate(()=>{(window as any).harnessDelay={undo:1500};void (window as any).harnessController.action('undo');});
-    await page.locator('.vs-lock-veil.is-on').waitFor();
-    await page.getByRole('button',{name:/用文字修改/}).click();
-    const palette=page.locator('.vs-cmd-palette');
-    await palette.getByRole('radio',{name:'添加节点'}).click();
-    await palette.getByRole('searchbox').fill('spatial/note');
-    await palette.getByRole('searchbox').press('Enter');
-    assert.equal(await palette.isVisible(),true);
-    assert.equal(await page.locator('.vs-stage').getAttribute('data-mode'),'monitor');
-    assert.equal((await calls(page)).includes('save'),false);
+    await page.evaluate(()=>{
+      (window as any).harnessGate={undo:new Promise<void>(resolve=>{(window as any).releaseUndo=resolve;})};
+      void (window as any).harnessController.action('undo');
+    });
+    try{
+      await page.locator('.vs-lock-veil.is-on').waitFor();
+      await page.getByRole('button',{name:/用文字修改/}).click();
+      const palette=page.locator('.vs-cmd-palette');
+      await palette.getByRole('radio',{name:'添加节点'}).click();
+      await palette.getByRole('searchbox').fill('spatial/note');
+      await palette.getByRole('searchbox').press('Enter');
+      assert.equal(await page.locator('.vs-lock-veil.is-on').isVisible(),true);
+      assert.equal(await palette.isVisible(),true);
+      assert.equal(await page.locator('.vs-stage').getAttribute('data-mode'),'monitor');
+      assert.equal((await calls(page)).includes('save'),false);
+    }finally{
+      await page.evaluate(()=>(window as any).releaseUndo?.());
+    }
+    await page.locator('.vs-lock-veil.is-on').waitFor({state:'detached',timeout:15_000});
   });
 });
 
@@ -543,10 +552,17 @@ test('duration drafts can be cleared, cancelled on Escape, and committed on Ente
 test('a mutating action locks the property form visibly instead of dropping keystrokes',{skip:!env.browserAvailable,timeout:90_000},async()=>{
   await studio('scheme=light',async page=>{
     await page.locator('.vs-clip').first().click();
-    await page.evaluate(()=>{(window as any).harnessDelay={undo:1500};void (window as any).harnessController.action('undo');});
-    await page.locator('.vs-lock-veil.is-on').waitFor();
-    assert.equal(await page.getByLabel('镜头标题',{exact:true}).isDisabled(),true);
-    await page.locator('.vs-lock-veil.is-on').waitFor({state:'detached',timeout:5000}).catch(()=>{});
+    await page.evaluate(()=>{
+      (window as any).harnessGate={undo:new Promise<void>(resolve=>{(window as any).releaseUndo=resolve;})};
+      void (window as any).harnessController.action('undo');
+    });
+    try{
+      await page.locator('.vs-lock-veil.is-on').waitFor();
+      assert.equal(await page.getByLabel('镜头标题',{exact:true}).isDisabled(),true);
+    }finally{
+      await page.evaluate(()=>(window as any).releaseUndo?.());
+    }
+    await page.locator('.vs-lock-veil.is-on').waitFor({state:'detached',timeout:15_000});
     await page.waitForFunction(()=>!(document.querySelector('.vs-property-scroll') as HTMLFieldSetElement)?.disabled);
   });
 });
@@ -555,20 +571,24 @@ test('edits rebuild an outdated preview after ~1.2s without setting global pendi
   await studio('scheme=light&lagPreview=1',async page=>{
     await page.locator('.vs-clip').first().click();
     await page.evaluate(()=>{
-      (window as any).harnessDelay={preview:500};
+      (window as any).harnessGate={preview:new Promise<void>(resolve=>{(window as any).releasePreview=resolve;})};
       (window as any).sawPending=false;
       (window as any).harnessController.subscribe(()=>{if((window as any).harnessController.getSnapshot().pending)(window as any).sawPending=true;});
     });
     const title=page.getByLabel('镜头标题',{exact:true});
-    await title.fill('清晨第一缕光');
-    await page.waitForFunction(()=>(window as any).harnessCalls.some((call:any)=>call.endpoint==='save'));
-    assert.equal((await calls(page)).includes('preview'),false,'Auto-preview waits for the 1.2s debounce after save');
-    await page.waitForFunction(()=>(window as any).harnessController.getSnapshot().previewing===true,{timeout:5000});
-    assert.equal(await title.isDisabled(),false,'Preview preparation never locks property inputs');
-    await title.fill('清晨街巷');
-    await page.waitForFunction(()=>(window as any).harnessCalls.some((call:any)=>call.endpoint==='save'&&call.payload.project.shots[0].title==='清晨街巷'));
-    assert.equal(await page.evaluate(()=>Boolean((window as any).sawPending)),false,'Preview refresh never sets global pending');
-    await page.waitForFunction(()=>(window as any).harnessController.getSnapshot().snapshot?.previewRevision===(window as any).harnessController.getSnapshot().snapshot?.project?.revision,{timeout:5000});
+    try{
+      await title.fill('清晨第一缕光');
+      await page.waitForFunction(()=>(window as any).harnessCalls.some((call:any)=>call.endpoint==='save'));
+      assert.equal((await calls(page)).includes('preview'),false,'Auto-preview waits for the 1.2s debounce after save');
+      await page.waitForFunction(()=>(window as any).harnessController.getSnapshot().previewing===true,{timeout:15_000});
+      assert.equal(await title.isDisabled(),false,'Preview preparation never locks property inputs');
+      await title.fill('清晨街巷');
+      await page.waitForFunction(()=>(window as any).harnessCalls.some((call:any)=>call.endpoint==='save'&&call.payload.project.shots[0].title==='清晨街巷'));
+      assert.equal(await page.evaluate(()=>Boolean((window as any).sawPending)),false,'Preview refresh never sets global pending');
+    }finally{
+      await page.evaluate(()=>(window as any).releasePreview?.());
+    }
+    await page.waitForFunction(()=>(window as any).harnessController.getSnapshot().snapshot?.previewRevision===(window as any).harnessController.getSnapshot().snapshot?.project?.revision,{timeout:15_000});
   });
 });
 

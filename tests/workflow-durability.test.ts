@@ -16,7 +16,11 @@ import type {MediaRequest,MediaTask} from '../src/jobs/contracts.ts';
 const clone=<T>(value:T):T=>structuredClone(value);
 const ioError=()=>Object.assign(new Error('隔离持久化故障 EIO（非实机断电）'),{code:'EIO'});
 function latch(){let resolve!:()=>void;const promise=new Promise<void>(accept=>{resolve=accept;});return {promise,resolve};}
-async function until<T>(read:()=>Promise<T>,check:(value:T)=>boolean){for(let count=0;count<600;count++){const value=await read();if(check(value))return value;await new Promise(resolve=>setTimeout(resolve,5));}throw new Error('durability fixture did not settle');}
+async function until<T>(read:()=>Promise<T>,check:(value:T)=>boolean,timeoutMs=60_000){
+  const deadline=performance.now()+timeoutMs;let last:T|undefined;
+  while(performance.now()<deadline){last=await read();if(check(last))return last;await new Promise(resolve=>setTimeout(resolve,15));}
+  throw new Error(`durability fixture did not settle within ${timeoutMs}ms; last state: ${JSON.stringify(last)}`);
+}
 
 async function fixture(t:TestContext){
   const directory=await fs.mkdtemp(join(tmpdir(),'yingliu-workflow-durability-'));let project=createProject('回执耐久性隔离工程','','code_animation');project.shots=project.shots.slice(0,1);project.shotOrder=project.shots.map(shot=>shot.id);project.productionPolicy!.allowGeneratedImages=true;

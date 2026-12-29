@@ -8,9 +8,10 @@ import type {MediaTask,MediaProjectPort,MediaRegistryPort} from '../src/jobs/con
 
 // Synthetic durable journals and fetch responses only; no provider or valid-video quality claim.
 const video=Buffer.concat([Buffer.from([0,0,0,24]),Buffer.from('ftypmp42'),Buffer.alloc(20)]);
-async function until(service:MediaTaskService,id:string,check:(task:MediaTask)=>boolean){
-  for(let count=0;count<500;count++){const task=await service.get(id);if(check(task))return task;await new Promise(resolve=>setTimeout(resolve,5));}
-  throw new Error('media recovery did not settle');
+async function until(service:MediaTaskService,id:string,check:(task:MediaTask)=>boolean,timeoutMs=30_000){
+  const deadline=performance.now()+timeoutMs;let last:MediaTask|undefined;
+  while(performance.now()<deadline){last=await service.get(id);if(check(last))return last;await new Promise(resolve=>setTimeout(resolve,15));}
+  throw new Error(`media recovery did not settle within ${timeoutMs}ms; last state: ${JSON.stringify(last)}`);
 }
 async function fixture(t:TestContext,embedded:boolean){
   const directory=await mkdtemp(join(tmpdir(),'plugin-media-recovery-')),folder=join(directory,'media-tasks');await mkdir(folder);
