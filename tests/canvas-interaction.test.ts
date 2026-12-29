@@ -127,7 +127,10 @@ test('quick-add creates a note node, edits it inline, and dragging does not trig
     const note = page.locator('.vs-ic-note').first();
     await note.waitFor();
     await note.locator('textarea').fill('开场加 0.5s 渐入');
-    await page.waitForFunction(() => (window as any).harnessCalls.some((c: any) => c.endpoint === 'save'));
+    await page.waitForFunction(() => {
+      const saves = (window as any).harnessCalls.filter((c: any) => c.endpoint === 'save');
+      return saves.at(-1)?.payload?.project?.extensions?.canvas?.nodes?.some((n: any) => n.type === 'spatial/note' && n.data?.text === '开场加 0.5s 渐入');
+    });
     const saveAfterNote = await page.evaluate(() => {
       const saves = (window as any).harnessCalls.filter((c: any) => c.endpoint === 'save');
       return saves.at(-1)?.payload?.project?.extensions?.canvas?.nodes?.some((n: any) => n.type === 'spatial/note' && n.data?.text === '开场加 0.5s 渐入');
