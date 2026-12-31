@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ModelProtocol, ResolvedModel } from '../src/models/contracts.ts';
 import { getMediaCapabilities, MediaCapabilityError, validateMediaRequest } from '../src/models/capabilities.ts';
-import { submitGeneration, pollGeneration } from '../src/models/adapters/official.ts';
+import { cancelGeneration, submitGeneration, pollGeneration } from '../src/models/adapters/official.ts';
 import { generateImage, submitVideo } from '../src/models/adapters/media.ts';
 import type { AdapterContext, AdapterInput } from '../src/models/adapters/media.ts';
 
@@ -197,4 +197,175 @@ test('audio output requirements use concrete model evidence rather than arbitrar
   const known=resolved('gemini-video','veo-3.1-generate-preview');
   assert.equal(validateMediaRequest(known,{operation:'text-to-video',requiresAudio:true}).audio.output,'native');
   assert.ok(getMediaCapabilities(known).verification.notes.some(n=>n.includes('停用')));
+});
+
+test('OpenAI Images enforces model-specific parameters, sizes, and b64_json MIME type',async()=>{
+  const gpt=resolved('images','gpt-image-1'),gh=harness(gpt,{data:[{b64_json:'YWJj'}]});
+  await assert.rejects(submitGeneration(gh.context,request(gpt,{operation:'text-to-image',parameters:{response_format:'url'}})),safelyRejected);
+  await assert.rejects(submitGeneration(gh.context,request(gpt,{operation:'text-to-image',parameters:{style:'vivid'}})),safelyRejected);
+  assert.equal(gh.calls.length,0);
+  const webp=await generateImage(gh.context,request(gpt,{operation:'text-to-image',parameters:{output_format:'webp',size:'1536x1024'}}));
+  assert.equal(webp.artifacts?.[0]?.mimeType,'image/webp');
+  const jpegH=harness(gpt,{output_format:'jpeg',data:[{b64_json:'YWJj'}]});
+  assert.equal((await generateImage(jpegH.context,request(gpt,{operation:'text-to-image'}))).artifacts?.[0]?.mimeType,'image/jpeg');
+  const d3=resolved('images','dall-e-3'),d3h=harness(d3,{data:[{url:'https://img.invalid/a.png'}]});
+  for(const parameters of [{output_format:'png'},{background:'transparent'},{n:2},{size:'512x512'}] as Record<string,string|number|boolean>[])
+    await assert.rejects(submitGeneration(d3h.context,request(d3,{operation:'text-to-image',parameters})),safelyRejected);
+  assert.equal(d3h.calls.length,0);
+  const d2=resolved('images','dall-e-2');
+  assert.throws(()=>validateMediaRequest(d2,{operation:'text-to-image',parameters:{quality:'hd'}}),safelyRejected);
+  assert.throws(()=>validateMediaRequest(d2,{operation:'text-to-image',parameters:{style:'natural'}}),safelyRejected);
+});
+
+test('Gemini image supports GA compose models, rejects lite compose and Imagen, and skips thought parts',async()=>{
+  for(const model of ['gemini-nano-banana-3','gemini-3-pro-image'])
+    assert.ok(getMediaCapabilities(resolved('gemini-image',model)).operations.includes('image-compose'));
+  assert.deepEqual(getMediaCapabilities(resolved('gemini-image','gemini-3.1-flash-lite-image')).operations,['text-to-image']);
+  const imagen=resolved('gemini-image','imagen-4.0-generate-001'),ih=harness(imagen);
+  await assert.rejects(submitGeneration(ih.context,request(imagen,{operation:'text-to-image'})),safelyRejected);
+  assert.equal(ih.calls.length,0);
+  const preview=getMediaCapabilities(resolved('gemini-image','gemini-3-pro-image-preview'));
+  assert.ok(preview.verification.notes.some(n=>n.includes('停用')));
+  const banana=resolved('gemini-image','gemini-nano-banana-3');
+  const bh=harness(banana,{candidates:[{content:{parts:[
+    {thought:true,inlineData:{data:'VEhPVUdIVA==',mimeType:'image/jpeg'}},
+    {inline_data:{data:'RklOQUw=',mime_type:'image/webp'}},
+  ]}}]});
+  const result=await submitGeneration(bh.context,request(banana,{operation:'text-to-image'}));
+  assert.deepEqual(result.artifacts,[{base64:'RklOQUw=',mimeType:'image/webp'}]);
+});
+
+test('DashScope routes Wan 2.7, legacy I2V, KF2V, specialized refusals, and UNKNOWN status accurately',async()=>{
+  const w27t=resolved('dashscope-video','wan2.7-t2v'),t27h=harness(w27t,{output:{task_id:'t27',task_status:'PENDING'}});
+  await assert.rejects(submitGeneration(t27h.context,request(w27t,{operation:'image-to-video',inputs:[image]})),safelyRejected);
+  await assert.rejects(submitGeneration(t27h.context,request(w27t,{parameters:{width:1280,height:720}})),safelyRejected);
+  await submitGeneration(t27h.context,request(w27t,{parameters:{durationSeconds:6,aspectRatio:'16:9'}}));
+  assert.equal(t27h.body().parameters.ratio,'16:9');
+  assert.equal(t27h.body().parameters.size,undefined);
+
+  const w27i=resolved('dashscope-video','wan2.7-i2v'),i27h=harness(w27i,{output:{task_id:'i27',task_status:'PENDING'}});
+  await assert.rejects(submitGeneration(i27h.context,request(w27i,{operation:'text-to-video'})),safelyRejected);
+  await submitGeneration(i27h.context,request(w27i,{operation:'first-last-frame-video',inputs:[image,{...image,dataUrl:'data:image/png;base64,ZGVm'}],referenceRoles:['first_frame','last_frame']}));
+  assert.deepEqual(i27h.body().input.media.map((m:{type:string})=>m.type),['first_frame','last_frame']);
+
+  const w26i=resolved('dashscope-video','wan2.6-i2v'),i26h=harness(w26i,{output:{task_id:'i26',task_status:'PENDING'}});
+  await assert.rejects(submitGeneration(i26h.context,request(w26i,{operation:'text-to-video'})),safelyRejected);
+  await submitGeneration(i26h.context,request(w26i,{operation:'image-to-video',inputs:[image],parameters:{durationSeconds:8,seed:7,negativePrompt:'blur'}}));
+  assert.equal(i26h.body().input.img_url,image.dataUrl);
+  assert.equal(i26h.body().input.negative_prompt,'blur');
+  assert.equal(i26h.body().parameters.seed,7);
+  assert.throws(()=>validateMediaRequest(resolved('dashscope-video','wan2.2-i2v-plus'),{operation:'image-to-video',imageAssetIds:['one'],parameters:{durationSeconds:10}}),safelyRejected);
+
+  const kf=resolved('dashscope-video','wan2.2-kf2v-flash'),kfh=harness(kf,{output:{task_id:'kf',task_status:'PENDING'}});
+  await assert.rejects(submitGeneration(kfh.context,request(kf,{operation:'text-to-video'})),safelyRejected);
+  await assert.rejects(submitGeneration(kfh.context,request(kf,{operation:'image-to-video',inputs:[image]})),safelyRejected);
+  await submitGeneration(kfh.context,request(kf,{operation:'first-last-frame-video',inputs:[image,{...image,dataUrl:'data:image/png;base64,ZGVm'}],referenceRoles:['first_frame','last_frame']}));
+  assert.match(kfh.calls[0]!.url,/\/services\/aigc\/image2video\/video-synthesis$/);
+  assert.equal(kfh.body().input.first_frame_url,image.dataUrl);
+  assert.equal(kfh.body().input.last_frame_url,'data:image/png;base64,ZGVm');
+
+  const r2v=resolved('dashscope-video','wan2.6-r2v'),r2vh=harness(r2v);
+  await assert.rejects(submitGeneration(r2vh.context,request(r2v,{operation:'text-to-video'})),safelyRejected);
+  assert.equal(r2vh.calls.length,0);
+
+  const unknownPoll=harness(w27t,{output:{task_id:'t27',task_status:'UNKNOWN',message:'task expired'}});
+  const polled=await pollGeneration(unknownPoll.context,'dashscope-video','text-to-video','t27','req');
+  assert.equal(polled?.status,'failed');
+  assert.equal(polled?.error,'task expired');
+});
+
+test('Seedance enforces model-specific operations, expired polling, and DELETE cancel',async()=>{
+  assert.deepEqual(getMediaCapabilities(resolved('volc-video','doubao-seedance-1-0-lite-t2v-250428')).operations,['text-to-video']);
+  assert.deepEqual(getMediaCapabilities(resolved('volc-video','doubao-seedance-1-0-lite-i2v-250428')).operations,['image-to-video','first-last-frame-video']);
+  assert.equal(getMediaCapabilities(resolved('volc-video','doubao-seedance-2-6-261215')).duration?.max,30);
+  const s20=resolved('volc-video','doubao-seedance-2-0-260128');
+  assert.ok(getMediaCapabilities(s20).operations.includes('first-last-frame-video'));
+  assert.throws(()=>validateMediaRequest(s20,{operation:'image-to-video',imageAssetIds:['one'],parameters:{aspectRatio:'16:9'}}),safelyRejected);
+  const expired=harness(s20,{id:'task-1',status:'expired'});
+  const polled=await pollGeneration(expired.context,'volc-video','text-to-video','task-1','req');
+  assert.equal(polled?.status,'failed');
+  assert.ok(polled?.error);
+  const cancelCalls:{url:string;method?:string}[]=[];
+  const cancelled=await cancelGeneration({connection:s20.connection,signal:new AbortController().signal,fetch:async(url,init)=>{
+    cancelCalls.push({url:String(url),method:init?.method});
+    return new Response(null,{status:204});
+  }},'volc-video','task-1');
+  assert.equal(cancelled.status,'cancelled');
+  assert.deepEqual(cancelCalls,[{url:'https://fixture.invalid/v1/contents/generations/tasks/task-1',method:'DELETE'}]);
+});
+
+test('Kling enforces model matrix, image_tail, mode pro, code errors, and /v1 normalization',async()=>{
+  const v21=resolved('kling-video','kling-v2-1'),vh=harness(v21,{code:0,data:{task_id:'k1',task_status:'submitted'}});
+  await assert.rejects(submitGeneration(vh.context,request(v21,{operation:'text-to-video'})),safelyRejected);
+  await submitGeneration(vh.context,request(v21,{operation:'first-last-frame-video',inputs:[image,{...image,dataUrl:'data:image/png;base64,ZGVm'}],referenceRoles:['first_frame','last_frame']}));
+  assert.equal(vh.calls[0]!.url,'https://fixture.invalid/v1/videos/image2video');
+  assert.equal(vh.body().image_tail,'ZGVm');
+  assert.equal(vh.body().mode,'pro');
+  assert.equal(getMediaCapabilities(resolved('kling-video','kling-v3')).duration?.max,15);
+  assert.throws(()=>validateMediaRequest(resolved('kling-video','kling-v2-6'),{operation:'text-to-video',parameters:{durationSeconds:7}}),safelyRejected);
+  for(const omni of ['kling-video-o1','kling-v3-omni']){
+    const oh=harness(resolved('kling-video',omni));
+    await assert.rejects(submitGeneration(oh.context,request(resolved('kling-video',omni))),safelyRejected);
+    assert.equal(oh.calls.length,0);
+  }
+  const errH=harness(v21,{code:1100,message:'bad key',data:{task_id:'k1',task_status:'submitted'}});
+  await assert.rejects(submitGeneration(errH.context,request(v21,{operation:'image-to-video',inputs:[image]})),/bad key/);
+  const pollErr=harness(v21,{code:1201,message:'task missing'});
+  await assert.rejects(pollGeneration(pollErr.context,'kling-video','image-to-video','image2video:k1','req'),/task missing/);
+});
+
+test('MiniMax enforces model matrix, last_frame_image, base_resp checks, and /v1 normalization',async()=>{
+  const t2v=resolved('minimax-video','T2V-01');
+  assert.throws(()=>validateMediaRequest(t2v,{operation:'image-to-video',imageAssetIds:['one']}),safelyRejected);
+  assert.throws(()=>validateMediaRequest(t2v,{operation:'text-to-video',parameters:{durationSeconds:10}}),safelyRejected);
+  assert.throws(()=>validateMediaRequest(resolved('minimax-video','MiniMax-Hailuo-2.3-Fast'),{operation:'text-to-video'}),safelyRejected);
+  assert.throws(()=>validateMediaRequest(resolved('minimax-video','MiniMax-Hailuo-2.3'),{operation:'first-last-frame-video',imageAssetIds:['a','b']}),safelyRejected);
+  const s2v=resolved('minimax-video','S2V-01'),sh=harness(s2v);
+  await assert.rejects(submitGeneration(sh.context,request(s2v)),safelyRejected);
+  assert.equal(sh.calls.length,0);
+  const h02=resolved('minimax-video','MiniMax-Hailuo-02'),hh=harness(h02,{task_id:'m1',base_resp:{status_code:0}});
+  await submitGeneration(hh.context,request(h02,{operation:'first-last-frame-video',inputs:[image,{...image,dataUrl:'data:image/png;base64,ZGVm'}],referenceRoles:['first_frame','last_frame']}));
+  assert.equal(hh.calls[0]!.url,'https://fixture.invalid/v1/video_generation');
+  assert.equal(hh.body().last_frame_image,'data:image/png;base64,ZGVm');
+  const queryErr=harness(h02,{base_resp:{status_code:1004,status_msg:'invalid token'}});
+  await assert.rejects(pollGeneration(queryErr.context,'minimax-video','text-to-video','m1','req'),/invalid token/);
+  const failStatus=harness(h02,{status:'Fail',base_resp:{status_code:0,status_msg:'content blocked'}});
+  const failedJob=await pollGeneration(failStatus.context,'minimax-video','text-to-video','m1','req');
+  assert.equal(failedJob?.status,'failed');
+  assert.equal(failedJob?.error,'content blocked');
+  let step=0;
+  const fileErrContext:AdapterContext={connection:h02.connection,signal:new AbortController().signal,fetch:async()=>{
+    step++;
+    return Response.json(step===1?{status:'Success',file_id:'f1',base_resp:{status_code:0}}:{base_resp:{status_code:2013,status_msg:'file missing'}});
+  }};
+  await assert.rejects(pollGeneration(fileErrContext,'minimax-video','text-to-video','m1','req'),/file missing/);
+});
+
+test('Veo supports lastFrame, inline base64, RAI reasons, Veo 2 no-audio, and rejects Gemini Omni',async()=>{
+  const veo=resolved('gemini-video','veo-3.1-generate-001'),vh=harness(veo,{name:'operations/v1'});
+  await submitGeneration(vh.context,request(veo,{operation:'first-last-frame-video',inputs:[image,{...image,dataUrl:'data:image/png;base64,ZGVm'}],referenceRoles:['first_frame','last_frame']}));
+  assert.deepEqual(vh.body().instances[0].lastFrame,{bytesBase64Encoded:'ZGVm',mimeType:'image/png'});
+  const veo2=resolved('gemini-video','veo-2.0-generate-001');
+  assert.throws(()=>validateMediaRequest(veo2,{operation:'text-to-video',requiresAudio:true}),safelyRejected);
+  assert.throws(()=>validateMediaRequest(veo2,{operation:'text-to-video',parameters:{durationSeconds:4}}),safelyRejected);
+  const omni=resolved('gemini-video','gemini-omni-1.2-flash'),oh=harness(omni);
+  await assert.rejects(submitGeneration(oh.context,request(omni)),safelyRejected);
+  assert.equal(oh.calls.length,0);
+  const b64Poll=harness(veo,{name:'operations/v1',done:true,response:{generateVideoResponse:{videos:[{bytesBase64Encoded:'VkVE',mimeType:'video/mp4'}]}}});
+  const b64Job=await pollGeneration(b64Poll.context,'gemini-video','text-to-video','operations/v1','req');
+  assert.deepEqual(b64Job?.artifacts,[{base64:'VkVE',mimeType:'video/mp4'}]);
+  const raiPoll=harness(veo,{name:'operations/v1',done:true,response:{generateVideoResponse:{raiMediaFilteredReasons:['Safety policy violation']}}});
+  const raiJob=await pollGeneration(raiPoll.context,'gemini-video','text-to-video','operations/v1','req');
+  assert.equal(raiJob?.status,'failed');
+  assert.equal(raiJob?.error,'Safety policy violation');
+});
+
+test('OpenAI Videos cancel refuses unsupported endpoint and Replicate propagates error text',async()=>{
+  const sora=resolved('openai-videos','sora-2'),sh=harness(sora);
+  await assert.rejects(cancelGeneration(sh.context,'openai-videos','vid_1'),/不能确认远端取消/);
+  assert.equal(sh.calls.length,0);
+  const rep=resolved('replicate-lipsync','sync/lipsync-2'),rh=harness(rep,{id:'p1',status:'failed',error:'Audio unreadable'});
+  const failed=await pollGeneration(rh.context,'replicate-lipsync','lip-sync-video','p1','req');
+  assert.equal(failed?.status,'failed');
+  assert.equal(failed?.error,'Audio unreadable');
 });

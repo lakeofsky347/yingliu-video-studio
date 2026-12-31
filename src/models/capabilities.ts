@@ -33,12 +33,38 @@ export class MediaCapabilityError extends Error {
 const IMAGE_PARAMETERS=['size','quality','style','response_format','background','output_format','n'];
 const VIDEO_PARAMETERS=['durationSeconds','width','height','fps','aspectRatio','seed','negativePrompt'];
 const OPENAI_DOC='https://developers.openai.com/api/reference/resources/videos/methods/create';
+const OPENAI_IMAGE_DOC='https://developers.openai.com/api/reference/resources/images/methods/create';
+const KLING_DOC='https://app.klingai.com/cn/dev/document-api/apiReference/model/textToVideo';
+const MINIMAX_DOC='https://platform.minimax.io/docs/api-reference/video-generation-t2v';
 const VOLC_DOC='https://docs.volcengine.com/docs/ark/video-generation-tutorial?lang=en&redirect=1';
 const WAN_DOC='https://help.aliyun.com/en/model-studio/legacy-wan-text-to-video-api-reference';
+const WAN_T2V_DOC='https://help.aliyun.com/en/model-studio/text-to-video-api-reference';
+const WAN_I2V_DOC='https://help.aliyun.com/en/model-studio/image-to-video-api-reference';
 const VEO_DOC='https://ai.google.dev/gemini-api/docs/veo';
+const GEMINI_IMAGE_DOC='https://ai.google.dev/gemini-api/docs/image-generation';
+const GEMINI_DEPRECATIONS_DOC='https://ai.google.dev/gemini-api/docs/deprecations';
+const GEMINI_OMNI_DOC='https://ai.google.dev/gemini-api/docs/omni';
 const WAN_SIZES={low:['832x480','480x832','624x624'],medium:['1280x720','720x1280','960x960','1088x832','832x1088'],high:['1920x1080','1080x1920','1440x1440','1632x1248','1248x1632']};
-const FIRST_LAST_SEEDANCE='doubao-seedance-2-5-260628';
-const GEMINI_COMPOSE_MODELS=new Set(['gemini-2.5-flash-image','gemini-3-pro-image-preview','gemini-3.1-flash-image']);
+const SEEDANCE_RATIOS=['16:9','4:3','1:1','3:4','9:16','21:9','adaptive'];
+const SEEDANCE_T2V_ONLY_RATIOS=['16:9','4:3','1:1','3:4','9:16','21:9'];
+const SEEDANCE_ADAPTIVE_I2V=new Set([
+  'doubao-seedance-2-0-260128','doubao-seedance-2-0-fast-260128','doubao-seedance-2-0-mini-260615',
+  'seedance-2-0-260128','seedance-2-0-fast-260128','seedance-2-0-mini-260615',
+  'doubao-seedance-2-5-260628','doubao-seedance-2-5-flash-261115','doubao-seedance-2-6-261215',
+  'seedance-2-5-260628','seedance-2-5-flash-261115','seedance-2-6-261215',
+]);
+const GEMINI_COMPOSE_MODELS=new Set([
+  'gemini-nano-banana-3','gemini-nano-banana-2.1','gemini-3.1-flash-image','gemini-3-pro-image','gemini-2.5-flash-image',
+  'gemini-3-pro-image-preview','gemini-3.1-flash-image-preview',
+]);
+const GEMINI_DEPRECATED_IMAGE_PREVIEWS=new Set(['gemini-3-pro-image-preview','gemini-3.1-flash-image-preview']);
+const KLING_OMNI_MODELS=new Set(['kling-video-o1','kling-v3-omni']);
+const KLING_STANDARD_LAST_FRAME=new Set(['kling-v1-5','kling-v1-6','kling-v2-5-turbo','kling-v2-6']);
+const KLING_SINGLE_FRAME=new Set(['kling-v1','kling-v2-master','kling-v2-1-master']);
+const DASHSCOPE_KF2V_MODELS=new Set(['wan2.2-kf2v-flash','wanx2.1-kf2v-plus']);
+export function isDashScopeWan27T2v(model:string):boolean{return /^wan2\.7-t2v(?:-\d{4}-\d{2}-\d{2})?$/.test(model);}
+export function isDashScopeWan27I2v(model:string):boolean{return /^wan2\.7-i2v(?:-\d{4}-\d{2}-\d{2})?$/.test(model);}
+export function isDashScopeKf2v(model:string):boolean{return DASHSCOPE_KF2V_MODELS.has(model);}
 function declaredCapabilities(cap:MediaCapabilities,resolved:ResolvedModel):MediaCapabilities {
   const input=resolved.model.inputModalities;
   cap.operations=cap.operations.filter(op=>resolved.model.outputModalities.includes(mediaOutput(op))&&
@@ -50,12 +76,43 @@ function declaredCapabilities(cap:MediaCapabilities,resolved:ResolvedModel):Medi
 /** Adapter-supported intersection, not a claim that every model of a vendor supports it. */
 export function getMediaCapabilities(resolved:ResolvedModel):MediaCapabilities {
   const {protocol}=resolved.connection,model=resolved.model.model;
-  const result:MediaCapabilities={protocol,model,operations:[],references:{max:0,roles:[],defaultRole:'first_frame'},parameters:[],audio:{input:false,output:'unknown',controllable:false},verification:{level:'adapter-contract',modelRecognized:false,realProviderTested:false,checkedAt:'2026-11-06',sources:[],notes:['仅声明适配器可编码的请求；未验证当前账号、地区、端点或真实生成质量。']},recovery:{lookupByClientRequestId:protocol==='video-gateway',automaticResubmit:false}};
-  if(protocol==='images'||protocol==='gemini-image'){
-    result.operations=['text-to-image'];result.parameters=protocol==='images'?[...IMAGE_PARAMETERS]:[];
-    if(protocol==='gemini-image'&&GEMINI_COMPOSE_MODELS.has(model)){
+  const result:MediaCapabilities={protocol,model,operations:[],references:{max:0,roles:[],defaultRole:'first_frame'},parameters:[],audio:{input:false,output:'unknown',controllable:false},verification:{level:'adapter-contract',modelRecognized:false,realProviderTested:false,checkedAt:'2026-12-31',sources:[],notes:['仅声明适配器可编码的请求；未验证当前账号、地区、端点或真实生成质量。']},recovery:{lookupByClientRequestId:protocol==='video-gateway',automaticResubmit:false}};
+  if(protocol==='images'){
+    result.operations=['text-to-image'];result.parameters=[...IMAGE_PARAMETERS];
+    if(['gpt-image-1','gpt-image-1-mini','gpt-image-1.5'].includes(model)){
+      result.parameters=['size','quality','background','output_format','n'];
+      result.sizes=['1024x1024','1536x1024','1024x1536','auto'];
+      result.verification.modelRecognized=true;result.verification.level='documentation-checked';result.verification.sources=[OPENAI_IMAGE_DOC];
+    }else if(model==='dall-e-3'){
+      result.parameters=['size','quality','style','response_format','n'];
+      result.sizes=['1024x1024','1792x1024','1024x1792'];
+      result.verification.modelRecognized=true;result.verification.level='documentation-checked';result.verification.sources=[OPENAI_IMAGE_DOC];
+    }else if(model==='dall-e-2'){
+      result.parameters=['size','response_format','n'];
+      result.sizes=['256x256','512x512','1024x1024'];
+      result.verification.modelRecognized=true;result.verification.level='documentation-checked';result.verification.sources=[OPENAI_IMAGE_DOC];
+    }
+    return declaredCapabilities(result,resolved);
+  }
+  if(protocol==='gemini-image'){
+    if(/^imagen-/i.test(model)){
+      result.operations=[];result.verification.modelRecognized=true;result.verification.level='documentation-checked';
+      result.verification.sources=[GEMINI_DEPRECATIONS_DOC];
+      result.verification.notes.push('Imagen 型号使用 :predict 协议（非 :generateContent），且已在 Gemini API 停用；当前适配器不支持。');
+      return result;
+    }
+    result.operations=['text-to-image'];result.parameters=[];
+    if(GEMINI_COMPOSE_MODELS.has(model)){
       result.operations.push('image-compose');result.references={max:3,roles:['reference'],defaultRole:'reference'};
-      result.verification.sources=['https://ai.google.dev/gemini-api/docs/image-generation'];
+      result.verification.modelRecognized=true;result.verification.level='documentation-checked';
+      result.verification.sources=[GEMINI_IMAGE_DOC];
+      if(GEMINI_DEPRECATED_IMAGE_PREVIEWS.has(model)){
+        result.verification.sources.push(GEMINI_DEPRECATIONS_DOC);
+        result.verification.notes.push('官方文档已将此 Gemini 图像 preview ID 标记停用；本地兼容端点是否可用未验证，不自动改用其他模型。');
+      }
+    }else if(model==='gemini-3.1-flash-lite-image'){
+      result.verification.modelRecognized=true;result.verification.level='documentation-checked';
+      result.verification.sources=[GEMINI_IMAGE_DOC];
     }
     return declaredCapabilities(result,resolved);
   }
@@ -90,44 +147,199 @@ export function getMediaCapabilities(resolved:ResolvedModel):MediaCapabilities {
       if(!model.startsWith('sora-2-pro'))result.sizes=['720x1280','1280x720'];
     }
   }
+  if(protocol==='kling-video'){
+    if(KLING_OMNI_MODELS.has(model)){
+      result.operations=[];result.references={max:0,roles:[],defaultRole:'first_frame'};
+      result.verification.modelRecognized=true;result.verification.level='documentation-checked';result.verification.sources=[KLING_DOC];
+      result.verification.notes.push('可灵 Omni 型号使用 /v1/videos/omni-video 协议，不兼容当前 text2video/image2video 适配器。');
+      return result;
+    }
+    if(KLING_SINGLE_FRAME.has(model)){
+      result.operations=['text-to-video','image-to-video'];
+      result.references={max:1,roles:['first_frame'],defaultRole:'first_frame'};
+      result.duration={integer:true,min:5,max:10,values:[5,10]};
+      result.aspectRatios=['16:9','9:16','1:1'];
+      result.verification.modelRecognized=true;result.verification.level='documentation-checked';result.verification.sources=[KLING_DOC];
+    }else if(model==='kling-v2-1'){
+      result.operations=['image-to-video','first-last-frame-video'];
+      result.references={max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'};
+      result.duration={integer:true,min:5,max:10,values:[5,10]};
+      result.aspectRatios=['16:9','9:16','1:1'];
+      result.verification.modelRecognized=true;result.verification.level='documentation-checked';result.verification.sources=[KLING_DOC];
+    }else if(KLING_STANDARD_LAST_FRAME.has(model)){
+      result.operations=['text-to-video','image-to-video','first-last-frame-video'];
+      result.references={max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'};
+      result.duration={integer:true,min:5,max:10,values:[5,10]};
+      result.aspectRatios=['16:9','9:16','1:1'];
+      result.verification.modelRecognized=true;result.verification.level='documentation-checked';result.verification.sources=[KLING_DOC];
+    }else if(model==='kling-v3'){
+      result.operations=['text-to-video','image-to-video','first-last-frame-video'];
+      result.references={max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'};
+      result.duration={integer:true,min:3,max:15};
+      result.aspectRatios=['16:9','9:16','1:1'];
+      result.verification.modelRecognized=true;result.verification.level='documentation-checked';result.verification.sources=[KLING_DOC];
+    }
+  }
+  if(protocol==='minimax-video'){
+    if(['T2V-01','T2V-01-Director'].includes(model)){
+      result.operations=['text-to-video'];result.references={max:0,roles:[],defaultRole:'first_frame'};
+      result.duration={integer:true,min:6,max:6,values:[6]};
+      result.verification.modelRecognized=true;result.verification.level='documentation-checked';result.verification.sources=[MINIMAX_DOC];
+    }else if(['I2V-01','I2V-01-Director','I2V-01-live'].includes(model)){
+      result.operations=['image-to-video'];result.references={max:1,roles:['first_frame'],defaultRole:'first_frame'};
+      result.duration={integer:true,min:6,max:6,values:[6]};
+      result.verification.modelRecognized=true;result.verification.level='documentation-checked';result.verification.sources=[MINIMAX_DOC];
+    }else if(model==='MiniMax-Hailuo-2.3-Fast'){
+      result.operations=['image-to-video'];result.references={max:1,roles:['first_frame'],defaultRole:'first_frame'};
+      result.duration={integer:true,min:6,max:10,values:[6,10]};
+      result.verification.modelRecognized=true;result.verification.level='documentation-checked';result.verification.sources=[MINIMAX_DOC];
+    }else if(model==='MiniMax-Hailuo-2.3'){
+      result.operations=['text-to-video','image-to-video'];result.references={max:1,roles:['first_frame'],defaultRole:'first_frame'};
+      result.duration={integer:true,min:6,max:10,values:[6,10]};
+      result.verification.modelRecognized=true;result.verification.level='documentation-checked';result.verification.sources=[MINIMAX_DOC];
+    }else if(model==='MiniMax-Hailuo-02'){
+      result.operations=['text-to-video','image-to-video','first-last-frame-video'];
+      result.references={max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'};
+      result.duration={integer:true,min:6,max:10,values:[6,10]};
+      result.verification.modelRecognized=true;result.verification.level='documentation-checked';result.verification.sources=[MINIMAX_DOC];
+    }else if(model==='S2V-01'){
+      result.operations=[];result.references={max:0,roles:[],defaultRole:'first_frame'};
+      result.verification.modelRecognized=true;result.verification.level='documentation-checked';result.verification.sources=[MINIMAX_DOC];
+      result.verification.notes.push('S2V-01 需要 subject_reference 主体参考协议，当前适配器未实现。');
+      return result;
+    }
+  }
   if(protocol==='volc-video'){
     result.verification.sources=[VOLC_DOC];
-    const seedance=['doubao-seedance-2-5-260628','doubao-seedance-2-0-260128','doubao-seedance-2-0-fast-260128','doubao-seedance-2-0-mini-260615'];
-    if(seedance.includes(model)){
-      result.duration={integer:true,min:4,max:model==='doubao-seedance-2-5-260628'?30:15};
-      result.aspectRatios=['16:9','4:3','1:1','3:4','9:16','21:9','adaptive'];
+    const seedanceProfiles:Record<string,{operations:MediaOperation[];duration:{min:number;max:number};aspectRatios:string[];references?:MediaCapabilities['references'];sources?:string[]}>={
+      'doubao-seedance-1-0-lite-t2v-250428':{operations:['text-to-video'],duration:{min:2,max:12},aspectRatios:SEEDANCE_T2V_ONLY_RATIOS,references:{max:0,roles:[],defaultRole:'first_frame'}},
+      'seedance-1-0-lite-t2v-250428':{operations:['text-to-video'],duration:{min:2,max:12},aspectRatios:SEEDANCE_T2V_ONLY_RATIOS,references:{max:0,roles:[],defaultRole:'first_frame'}},
+      'doubao-seedance-1-0-lite-i2v-250428':{operations:['image-to-video','first-last-frame-video'],duration:{min:2,max:12},aspectRatios:SEEDANCE_RATIOS,references:{max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'}},
+      'seedance-1-0-lite-i2v-250428':{operations:['image-to-video','first-last-frame-video'],duration:{min:2,max:12},aspectRatios:SEEDANCE_RATIOS,references:{max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'}},
+      'doubao-seedance-1-0-pro-250528':{operations:['text-to-video','image-to-video','first-last-frame-video'],duration:{min:2,max:12},aspectRatios:SEEDANCE_RATIOS,references:{max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'}},
+      'seedance-1-0-pro-250528':{operations:['text-to-video','image-to-video','first-last-frame-video'],duration:{min:2,max:12},aspectRatios:SEEDANCE_RATIOS,references:{max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'}},
+      'doubao-seedance-1-0-pro-fast-251015':{operations:['text-to-video','image-to-video','first-last-frame-video'],duration:{min:2,max:12},aspectRatios:SEEDANCE_RATIOS,references:{max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'}},
+      'seedance-1-0-pro-fast-251015':{operations:['text-to-video','image-to-video','first-last-frame-video'],duration:{min:2,max:12},aspectRatios:SEEDANCE_RATIOS,references:{max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'}},
+      'doubao-seedance-1-5-pro-251215':{operations:['text-to-video','image-to-video','first-last-frame-video'],duration:{min:4,max:12},aspectRatios:SEEDANCE_RATIOS,references:{max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'}},
+      'seedance-1-5-pro-251215':{operations:['text-to-video','image-to-video','first-last-frame-video'],duration:{min:4,max:12},aspectRatios:SEEDANCE_RATIOS,references:{max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'}},
+      'doubao-seedance-2-0-260128':{operations:['text-to-video','image-to-video','first-last-frame-video'],duration:{min:4,max:15},aspectRatios:SEEDANCE_RATIOS,references:{max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'}},
+      'seedance-2-0-260128':{operations:['text-to-video','image-to-video','first-last-frame-video'],duration:{min:4,max:15},aspectRatios:SEEDANCE_RATIOS,references:{max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'}},
+      'doubao-seedance-2-0-fast-260128':{operations:['text-to-video','image-to-video','first-last-frame-video'],duration:{min:4,max:15},aspectRatios:SEEDANCE_RATIOS,references:{max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'}},
+      'seedance-2-0-fast-260128':{operations:['text-to-video','image-to-video','first-last-frame-video'],duration:{min:4,max:15},aspectRatios:SEEDANCE_RATIOS,references:{max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'}},
+      'doubao-seedance-2-0-mini-260615':{operations:['text-to-video','image-to-video','first-last-frame-video'],duration:{min:4,max:15},aspectRatios:SEEDANCE_RATIOS,references:{max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'}},
+      'seedance-2-0-mini-260615':{operations:['text-to-video','image-to-video','first-last-frame-video'],duration:{min:4,max:15},aspectRatios:SEEDANCE_RATIOS,references:{max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'}},
+      'doubao-seedance-2-5-260628':{operations:['text-to-video','image-to-video','first-last-frame-video'],duration:{min:4,max:30},aspectRatios:SEEDANCE_RATIOS,references:{max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'},sources:['https://docs.volcengine.com/docs/ark/seedance-2-5']},
+      'seedance-2-5-260628':{operations:['text-to-video','image-to-video','first-last-frame-video'],duration:{min:4,max:30},aspectRatios:SEEDANCE_RATIOS,references:{max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'},sources:['https://docs.volcengine.com/docs/ark/seedance-2-5']},
+      'doubao-seedance-2-5-flash-261115':{operations:['text-to-video','image-to-video','first-last-frame-video'],duration:{min:4,max:30},aspectRatios:SEEDANCE_RATIOS,references:{max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'}},
+      'seedance-2-5-flash-261115':{operations:['text-to-video','image-to-video','first-last-frame-video'],duration:{min:4,max:30},aspectRatios:SEEDANCE_RATIOS,references:{max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'}},
+      'doubao-seedance-2-6-261215':{operations:['text-to-video','image-to-video','first-last-frame-video'],duration:{min:4,max:30},aspectRatios:SEEDANCE_RATIOS,references:{max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'}},
+      'seedance-2-6-261215':{operations:['text-to-video','image-to-video','first-last-frame-video'],duration:{min:4,max:30},aspectRatios:SEEDANCE_RATIOS,references:{max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'}},
+    };
+    const profile=seedanceProfiles[model];
+    if(profile){
+      result.operations=[...profile.operations];
+      result.duration={integer:true,...profile.duration};
+      result.aspectRatios=[...profile.aspectRatios];
+      if(profile.references)result.references={max:profile.references.max,roles:[...profile.references.roles],defaultRole:profile.references.defaultRole};
       result.verification.modelRecognized=true;result.verification.level='documentation-checked';
-    }
-    if(model===FIRST_LAST_SEEDANCE){
-      result.operations.push('first-last-frame-video');
-      result.references.max=2;result.references.roles.push('last_frame');
-      result.verification.sources.push('https://docs.volcengine.com/docs/ark/seedance-2-5');
+      if(profile.sources)result.verification.sources.push(...profile.sources);
     }
   }
   if(protocol==='gemini-video'){
+    if(/^gemini-omni-/i.test(model)){
+      result.operations=[];result.references={max:0,roles:[],defaultRole:'first_frame'};
+      result.verification.modelRecognized=true;result.verification.level='documentation-checked';
+      result.verification.sources=[GEMINI_OMNI_DOC];
+      result.verification.notes.push('Gemini Omni Flash 使用 Interactions API（/interactions），不兼容当前 Veo predictLongRunning 适配器。');
+      return result;
+    }
     result.aspectRatios=['16:9','9:16'];
-    if(['veo-3.1-generate-preview','veo-3.1-fast-generate-preview','veo-3.1-lite-generate-preview'].includes(model)){
+    if(['veo-3.1-generate-001','veo-3.1-fast-generate-001'].includes(model)){
+      result.operations=['text-to-video','image-to-video','first-last-frame-video'];
+      result.references={max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'};
       result.duration={integer:true,min:4,max:8,values:[4,6,8]};result.audio.output='native';
       result.verification.modelRecognized=true;result.verification.level='documentation-checked';result.verification.sources=[VEO_DOC];
+    }else if(['veo-3.1-generate-preview','veo-3.1-fast-generate-preview','veo-3.1-lite-generate-preview'].includes(model)){
+      result.operations=['text-to-video','image-to-video','first-last-frame-video'];
+      result.references={max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'};
+      result.duration={integer:true,min:4,max:8,values:[4,6,8]};result.audio.output='native';
+      result.verification.modelRecognized=true;result.verification.level='documentation-checked';result.verification.sources=[VEO_DOC,GEMINI_DEPRECATIONS_DOC];
       result.verification.notes.push('官方文档已将这些 Gemini API preview ID 标记停用；本地兼容端点是否可用未验证，不自动改用其他模型。');
+    }else if(['veo-3.0-generate-001','veo-3.0-fast-generate-001'].includes(model)){
+      result.operations=['text-to-video','image-to-video','first-last-frame-video'];
+      result.references={max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'};
+      result.duration={integer:true,min:4,max:8,values:[4,6,8]};result.audio.output='native';
+      result.verification.modelRecognized=true;result.verification.level='documentation-checked';result.verification.sources=[VEO_DOC,GEMINI_DEPRECATIONS_DOC];
+      result.verification.notes.push('官方文档已将这些 Veo 3 型号在 Gemini API 标记停用；本地兼容端点是否可用未验证，不自动改用其他模型。');
+    }else if(model==='veo-2.0-generate-001'){
+      result.operations=['text-to-video','image-to-video'];
+      result.references={max:1,roles:['first_frame'],defaultRole:'first_frame'};
+      result.duration={integer:true,min:5,max:8,values:[5,6,7,8]};
+      result.verification.modelRecognized=true;result.verification.level='documentation-checked';result.verification.sources=[VEO_DOC,GEMINI_DEPRECATIONS_DOC];
+      result.verification.notes.push('官方文档已将 Veo 2 型号在 Gemini API 标记停用；本地兼容端点是否可用未验证，不自动改用其他模型。');
     }
   }
   if(protocol==='dashscope-video'){
-    const profiles:Record<string,{duration:number[]|{min:number;max:number};sizes:string[]}>= {
+    if(/^wan(?:x)?[\d.]+-(?:r2v|videoedit|s2v|vace)/i.test(model)){
+      result.operations=[];result.references={max:0,roles:[],defaultRole:'first_frame'};
+      result.verification.modelRecognized=true;result.verification.level='documentation-checked';result.verification.sources=[WAN_I2V_DOC];
+      result.verification.notes.push('此万相专项型号（r2v/videoedit/s2v/vace）使用独立多模态参考协议，当前适配器未实现。');
+      return result;
+    }
+    const legacyT2vProfiles:Record<string,{duration:number[]|{min:number;max:number};sizes:string[]}>={
       'wan2.6-t2v':{duration:{min:2,max:15},sizes:[...WAN_SIZES.medium,...WAN_SIZES.high]},
       'wan2.5-t2v-preview':{duration:[5,10],sizes:[...WAN_SIZES.low,...WAN_SIZES.medium,...WAN_SIZES.high]},
       'wan2.2-t2v-plus':{duration:[5],sizes:[...WAN_SIZES.low,...WAN_SIZES.high]},
       'wanx2.1-t2v-turbo':{duration:[5],sizes:[...WAN_SIZES.low,...WAN_SIZES.medium]},
       'wanx2.1-t2v-plus':{duration:[5],sizes:[...WAN_SIZES.medium]},
     };
-    const profile=profiles[model];
-    if(profile){
+    const legacyI2vDurations:Record<string,number[]|{min:number;max:number}>={
+      'wan2.6-i2v':{min:2,max:15},
+      'wan2.6-i2v-flash':{min:2,max:15},
+      'wan2.5-i2v-preview':[5,10],
+      'wan2.2-i2v-plus':[5],
+      'wan2.2-i2v-flash':[5],
+      'wanx2.1-i2v-turbo':[3,4,5],
+      'wan2.1-i2v-turbo':[3,4,5],
+      'wanx2.1-i2v-plus':[3,4,5],
+      'wan2.1-i2v-plus':[3,4,5],
+    };
+    const t2vProfile=legacyT2vProfiles[model];
+    const i2vDuration=legacyI2vDurations[model];
+    if(isDashScopeWan27T2v(model)){
+      result.operations=['text-to-video'];result.references={max:0,roles:[],defaultRole:'first_frame'};
+      result.parameters=['durationSeconds','aspectRatio','seed','negativePrompt'];
+      result.aspectRatios=['16:9','9:16','1:1','4:3','3:4'];
+      result.duration={integer:true,min:2,max:15};
+      result.verification.modelRecognized=true;result.verification.level='documentation-checked';result.verification.sources=[WAN_T2V_DOC];
+    }else if(isDashScopeWan27I2v(model)){
+      result.operations=['image-to-video','first-last-frame-video'];
+      result.references={max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'};
+      result.parameters=['durationSeconds','seed','negativePrompt'];
+      result.duration={integer:true,min:2,max:15};
+      result.verification.modelRecognized=true;result.verification.level='documentation-checked';result.verification.sources=[WAN_I2V_DOC];
+    }else if(isDashScopeKf2v(model)){
+      result.operations=['first-last-frame-video'];
+      result.references={max:2,roles:['first_frame','last_frame'],defaultRole:'first_frame'};
+      result.parameters=['seed','negativePrompt'];
+      result.duration=undefined;
+      result.verification.modelRecognized=true;result.verification.level='documentation-checked';result.verification.sources=[WAN_I2V_DOC];
+    }else if(i2vDuration){
+      result.operations=['image-to-video'];
+      result.references={max:1,roles:['first_frame'],defaultRole:'first_frame'};
+      result.parameters=['durationSeconds','seed','negativePrompt'];
+      result.duration=Array.isArray(i2vDuration)?{integer:true,min:Math.min(...i2vDuration),max:Math.max(...i2vDuration),values:i2vDuration}:{integer:true,...i2vDuration};
+      result.verification.modelRecognized=true;result.verification.level='documentation-checked';result.verification.sources=[WAN_I2V_DOC];
+      result.verification.notes.push('旧 video-synthesis 不把宽高比写成未经验证的 ratio 字段；已识别文生视频型号只接受明确 width/height。');
+    }else if(t2vProfile){
       result.operations=['text-to-video'];result.references.max=0;result.references.roles=[];
-      result.parameters=['durationSeconds','width','height','seed','negativePrompt'];result.sizes=profile.sizes;
-      const d=profile.duration;result.duration=Array.isArray(d)?{integer:true,min:Math.min(...d),max:Math.max(...d),values:d}:{integer:true,...d};
+      result.parameters=['durationSeconds','width','height','seed','negativePrompt'];result.sizes=t2vProfile.sizes;
+      const d=t2vProfile.duration;result.duration=Array.isArray(d)?{integer:true,min:Math.min(...d),max:Math.max(...d),values:d}:{integer:true,...d};
       result.verification.modelRecognized=true;result.verification.level='documentation-checked';result.verification.sources=[WAN_DOC];
+      result.verification.notes.push('旧 video-synthesis 不把宽高比写成未经验证的 ratio 字段；已识别文生视频型号只接受明确 width/height。');
+    }else{
+      result.verification.notes.push('旧 video-synthesis 不把宽高比写成未经验证的 ratio 字段；已识别文生视频型号只接受明确 width/height。');
     }
-    result.verification.notes.push('旧 video-synthesis 不把宽高比写成未经验证的 ratio 字段；已识别文生视频型号只接受明确 width/height。');
   }
   return declaredCapabilities(result,resolved);
 }
@@ -180,6 +392,8 @@ export function validateMediaRequest(resolved:ResolvedModel,request:MediaCapabil
   if(output==='image'){
     for(const [key,value] of Object.entries(p))if(key!=='n'&&typeof value!=='string')fail('生图参数须为文本：'+key);
     if(p.n!==undefined&&(!Number.isSafeInteger(p.n)||Number(p.n)<1||Number(p.n)>4))fail('每次生图数量须为 1–4');
+    if(cap.sizes&&p.size!==undefined&&!cap.sizes.includes(String(p.size)))fail('分辨率不在当前模型支持范围');
+    if(cap.model==='dall-e-3'&&p.n!==undefined&&Number(p.n)!==1)fail('dall-e-3 每次仅支持生成 1 张图片');
     return cap;
   }
   if(p.negativePrompt!==undefined&&typeof p.negativePrompt!=='string')fail('负向提示须为文本');
@@ -194,8 +408,8 @@ export function validateMediaRequest(resolved:ResolvedModel,request:MediaCapabil
   if(cap.protocol!=='video-gateway'&&(p.width!==undefined)!==(p.height!==undefined))fail('宽度和高度必须同时指定');
   if(cap.sizes&&p.width!==undefined&&!cap.sizes.includes(p.width+'x'+p.height))fail('分辨率不在当前模型支持范围');
   if(cap.protocol==='openai-videos'&&p.aspectRatio!==undefined&&p.width!==undefined){const [w,h]=String(p.aspectRatio).split(':').map(Number);if(Number(p.width)*h! !==Number(p.height)*w!)fail('画幅与明确分辨率冲突，请只指定一致的尺寸');}
-  if(cap.protocol==='kling-video'&&request.operation==='image-to-video'&&p.aspectRatio!==undefined)fail('当前可灵图生视频适配器未验证画幅控制，请由首帧确定画幅');
-  if(cap.protocol==='volc-video'&&cap.model===FIRST_LAST_SEEDANCE&&hasImageInputs(request.operation)&&p.aspectRatio!==undefined&&p.aspectRatio!=='adaptive')fail('Seedance 2.5 首帧生视频只支持 adaptive 画幅');
+  if(cap.protocol==='kling-video'&&hasImageInputs(request.operation)&&p.aspectRatio!==undefined)fail('当前可灵图生视频适配器未验证画幅控制，请由首帧确定画幅');
+  if(cap.protocol==='volc-video'&&SEEDANCE_ADAPTIVE_I2V.has(cap.model)&&hasImageInputs(request.operation)&&p.aspectRatio!==undefined&&p.aspectRatio!=='adaptive')fail('Seedance 2.0/2.5/2.6 图生视频及首尾帧只支持 adaptive 画幅');
   if(cap.protocol==='dashscope-video'&&p.seed!==undefined&&(Number(p.seed)<0||Number(p.seed)>2147483647))fail('万相 seed 须为 0–2147483647');
   return cap;
 }

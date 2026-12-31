@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import type { ModelDiscoveryResult, ProviderConnection, ProviderModelOption } from '../contracts.ts';
 import {mediaOutput,type MediaArtifact,type MediaOperation,type RemoteJob,type RemoteStatus} from '../../jobs/contracts.ts';
 import { cancelVideo, generateImage, getVideo, lookupVideo, submitVideo, type AdapterContext, type AdapterInput } from './media.ts';
-import { validateMediaRequest } from '../capabilities.ts';
+import { isDashScopeKf2v, isDashScopeWan27I2v, isDashScopeWan27T2v, validateMediaRequest } from '../capabilities.ts';
 import { protocolInfo } from '../protocols.ts';
 
 type Json = Record<string, unknown>;
@@ -14,6 +14,10 @@ const text = (value: unknown): string => typeof value === 'string' ? value : '';
 function endpoint(connection: ProviderConnection, path: string): string {
   const base = connection.baseUrl.replace(/\/+$/, '');
   return base + (path.startsWith('/') ? path : '/' + path);
+}
+function v1Path(connection: ProviderConnection, path: string): string {
+  const normalized = path.startsWith('/') ? path : '/' + path;
+  return /\/v1$/.test(connection.baseUrl.replace(/\/+$/, '')) && normalized.startsWith('/v1/') ? normalized.slice(3) : normalized;
 }
 function bearer(connection: ProviderConnection, key?: string): string {
   if (connection.auth === 'none') return '';
@@ -36,12 +40,19 @@ function headers(connection: ProviderConnection, key: string | undefined, extra:
   if (connection.auth === 'bearer' && token) result[connection.protocol.startsWith('gemini-') ? 'x-goog-api-key' : 'Authorization'] = connection.protocol.startsWith('gemini-') ? token : 'Bearer ' + token;
   return result;
 }
-async function readJson(response: Response, label: string, maxMiB = 48): Promise<unknown> {
+async function readJson(response: Response, label: string, maxMiB = 48, allowEmpty = false): Promise<unknown> {
   if (!response.ok) {
     void response.body?.cancel().catch(() => {});
     throw Object.assign(new Error(label + '失败（HTTP ' + response.status + '）'), { httpStatus: response.status });
   }
-  if (!response.body) throw new Error(label + '响应为空');
+  if (allowEmpty && (response.status === 204 || response.headers.get('content-length') === '0')) {
+    void response.body?.cancel().catch(() => {});
+    return {};
+  }
+  if (!response.body) {
+    if (allowEmpty) return {};
+    throw new Error(label + '响应为空');
+  }
   const reader = response.body.getReader();
   let size = 0;
   const parts: Uint8Array[] = [];
@@ -54,17 +65,19 @@ async function readJson(response: Response, label: string, maxMiB = 48): Promise
       parts.push(next.value);
     }
   } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
-  try { return JSON.parse(Buffer.concat(parts).toString('utf8')); } catch { throw new Error(label + '返回无效 JSON'); }
+  const raw = Buffer.concat(parts).toString('utf8');
+  if (allowEmpty && !raw.trim()) return {};
+  try { return JSON.parse(raw); } catch { throw new Error(label + '返回无效 JSON'); }
 }
-async function call(context: AdapterContext, path: string, body?: unknown, options: {extraHeaders?:Record<string,string>;label?:string;maxMiB?:number} = {}): Promise<unknown> {
+async function call(context: AdapterContext, path: string, body?: unknown, options: {extraHeaders?:Record<string,string>;label?:string;maxMiB?:number;method?:'GET'|'POST'|'DELETE';allowEmpty?:boolean} = {}): Promise<unknown> {
   const response = await (context.fetch ?? fetch)(endpoint(context.connection, path), {
-    method: body === undefined ? 'GET' : 'POST',
+    method: options.method ?? (body === undefined ? 'GET' : 'POST'),
     redirect: 'error',
     headers: headers(context.connection, context.key, body === undefined ? options.extraHeaders : { 'Content-Type': 'application/json', ...options.extraHeaders }),
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     signal: AbortSignal.any([context.signal, AbortSignal.timeout(context.connection.requestTimeoutMs)]),
   });
-  return readJson(response, options.label ?? '媒体接口', options.maxMiB);
+  return readJson(response, options.label ?? '媒体接口', options.maxMiB, options.allowEmpty);
 }
 
 export class ModelDiscoveryError extends Error {
@@ -90,6 +103,12 @@ function catalogOption(value: unknown, connection: ProviderConnection, key: stri
   const id = rawId.trim();
   const safe = (value: string) => value.length > 0 && value.length <= 200 && !/[\u0000-\u001f\u007f]/.test(value) && (!key || !value.includes(key));
   if (!safe(id)) return;
+  if (source === 'gemini' && connection.protocol === 'gemini-image') {
+    if (/^(?:imagen|veo|lyria|gemma|aqa|text-embedding|gemini-embedding|gemini-omni|gemini-live|gemini-transcribe|genie)-/i.test(id)) return;
+    if (/(?:^|-)(?:tts|embedding|live|transcribe)(?:-|$)/i.test(id)) return;
+    if (/^gemini-/i.test(id) && !/image|nano-banana/i.test(id)) return;
+  }
+  if (source === 'gemini' && connection.protocol === 'gemini-video' && /^gemini-omni-/i.test(id)) return;
   const name = text(source === 'gemini' ? row.displayName : row.name).trim();
   return { id, name: safe(name) ? name : id };
 }
@@ -174,7 +193,7 @@ const videoStatus = (value: string): RemoteStatus => {
   if (['running', 'processing', 'in_progress'].includes(status)) return 'running';
   if (['succeeded', 'succeed', 'success', 'completed'].includes(status)) return 'succeeded';
   if (['cancelled', 'canceled', 'aborted'].includes(status)) return 'cancelled';
-  if (['failed', 'fail', 'error'].includes(status)) return 'failed';
+  if (['failed', 'fail', 'error', 'expired'].includes(status)) return 'failed';
   throw new Error('媒体接口返回了无法识别的任务状态');
 };
 function numberParam(input: AdapterInput, key: string): number | undefined {
@@ -201,10 +220,13 @@ async function geminiImage(context: AdapterContext, input: AdapterInput): Promis
     const content = record(candidate, 'Gemini 候选结果无效').content;
     const parts = Array.isArray(record(content ?? {}, 'Gemini 候选结果无效').parts) ? record(content ?? {}, 'Gemini 候选结果无效').parts as unknown[] : [];
     for (const part of parts) {
-      const inline = record(part, 'Gemini 分片无效').inlineData ?? record(part, 'Gemini 分片无效').inline_data;
+      const partObj = record(part, 'Gemini 分片无效');
+      if (partObj.thought === true) continue;
+      const inline = partObj.inlineData ?? partObj.inline_data;
       if (!inline || typeof inline !== 'object') continue;
       const body = inline as Json;
-      if (typeof body.data === 'string' && typeof body.mimeType === 'string') artifacts.push({ base64: body.data, mimeType: body.mimeType });
+      const mimeType = text(body.mimeType) || text(body.mime_type);
+      if (typeof body.data === 'string' && mimeType) artifacts.push({ base64: body.data, mimeType });
     }
   }
   if (!artifacts.length) throw new Error('Gemini 没有返回图像');
@@ -251,7 +273,8 @@ async function openaiVideoPoll(context: AdapterContext, jobId: string): Promise<
 
 async function klingSubmit(context: AdapterContext, input: AdapterInput): Promise<RemoteJob> {
   const image = firstImage(input);
-  const path = image ? '/v1/videos/image2video' : '/v1/videos/text2video';
+  const tail = input.operation === 'first-last-frame-video' ? dataImage(input.inputs[1]!.dataUrl) : undefined;
+  const path = v1Path(context.connection, image ? '/v1/videos/image2video' : '/v1/videos/text2video');
   const duration = numberParam(input, 'durationSeconds');
   const body = record(await call(context, path, {
     model_name: input.model.model,
@@ -260,7 +283,10 @@ async function klingSubmit(context: AdapterContext, input: AdapterInput): Promis
     ...(stringParam(input, 'aspectRatio') ? { aspect_ratio: stringParam(input, 'aspectRatio') } : {}),
     ...(duration ? { duration: String(duration) } : {}),
     ...(image ? { image: image.base64 } : {}),
+    ...(tail ? { image_tail: tail.base64 } : {}),
+    ...(tail && ['kling-v1-5', 'kling-v1-6', 'kling-v2-1'].includes(input.model.model) ? { mode: 'pro' } : {}),
   }), '可灵接口返回无效对象');
+  if (typeof body.code === 'number' && body.code !== 0) throw new Error(text(body.message) || '可灵拒绝了请求');
   const data = record(body.data ?? body, '可灵接口没有返回任务');
   const id = text(data.task_id);
   if(!id)throw new Error('可灵接口没有返回任务 ID');
@@ -270,7 +296,8 @@ async function klingPoll(context: AdapterContext, jobId: string): Promise<Remote
   const split = jobId.indexOf(':');
   const kind = split > 0 ? jobId.slice(0, split) : 'text2video';
   const id = split > 0 ? jobId.slice(split + 1) : jobId;
-  const body = record(await call(context, '/v1/videos/' + kind + '/' + encodeURIComponent(id)), '可灵接口返回无效对象');
+  const body = record(await call(context, v1Path(context.connection, '/v1/videos/' + kind + '/' + encodeURIComponent(id))), '可灵接口返回无效对象');
+  if (typeof body.code === 'number' && body.code !== 0) throw new Error(text(body.message) || '可灵拒绝了请求');
   const data = record(body.data ?? body, '可灵任务无效');
   const status = videoStatus(text(data.task_status) || 'processing');
   const result = data.task_result && typeof data.task_result === 'object' ? data.task_result as Json : {};
@@ -282,23 +309,29 @@ async function klingPoll(context: AdapterContext, jobId: string): Promise<Remote
 
 async function minimaxSubmit(context: AdapterContext, input: AdapterInput): Promise<RemoteJob> {
   const image = firstImage(input);
+  const lastFrame = input.operation === 'first-last-frame-video' ? input.inputs[1]!.dataUrl : undefined;
   const duration = numberParam(input, 'durationSeconds');
-  const body = record(await call(context, '/v1/video_generation', {
+  const body = record(await call(context, v1Path(context.connection, '/v1/video_generation'), {
     model: input.model.model, prompt: input.prompt,
     ...(duration ? { duration } : {}),
     ...(image ? { first_frame_image: image.dataUrl } : {}),
+    ...(lastFrame ? { last_frame_image: lastFrame } : {}),
   }), 'MiniMax 接口返回无效对象');
   const base = body.base_resp && typeof body.base_resp === 'object' ? body.base_resp as Json : {};
   if (typeof base.status_code === 'number' && base.status_code !== 0) throw new Error(text(base.status_msg) || 'MiniMax 拒绝了生成请求');
   return job(text(body.task_id), 'queued');
 }
 async function minimaxPoll(context: AdapterContext, jobId: string): Promise<RemoteJob> {
-  const body = record(await call(context, '/v1/query/video_generation?task_id=' + encodeURIComponent(jobId)), 'MiniMax 查询返回无效对象');
+  const body = record(await call(context, v1Path(context.connection, '/v1/query/video_generation?task_id=' + encodeURIComponent(jobId))), 'MiniMax 查询返回无效对象');
+  const base = body.base_resp && typeof body.base_resp === 'object' ? body.base_resp as Json : {};
+  if (typeof base.status_code === 'number' && base.status_code !== 0) throw new Error(text(base.status_msg) || 'MiniMax 查询失败');
   const status = videoStatus(text(body.status) || 'processing');
-  if (status !== 'succeeded') return job(jobId, status);
+  if (status !== 'succeeded') return job(jobId, status, status === 'failed' && text(base.status_msg) ? { error: text(base.status_msg) } : {});
   const fileId = text(body.file_id);
   if (!fileId) throw new Error('MiniMax 成功状态缺少文件 ID');
-  const file = record(await call(context, '/v1/files/retrieve?file_id=' + encodeURIComponent(fileId)), 'MiniMax 文件接口无效');
+  const file = record(await call(context, v1Path(context.connection, '/v1/files/retrieve?file_id=' + encodeURIComponent(fileId))), 'MiniMax 文件接口无效');
+  const fileBase = file.base_resp && typeof file.base_resp === 'object' ? file.base_resp as Json : {};
+  if (typeof fileBase.status_code === 'number' && fileBase.status_code !== 0) throw new Error(text(fileBase.status_msg) || 'MiniMax 文件接口无效');
   const download = text(record(file.file ?? file, 'MiniMax 文件接口无效').download_url);
   if (!download) throw new Error('MiniMax 没有返回视频地址');
   return job(jobId, 'succeeded', { artifacts: [artifact(context.connection, download, 'video/mp4')] });
@@ -315,38 +348,87 @@ async function volcSubmit(context: AdapterContext, input: AdapterInput): Promise
 }
 async function volcPoll(context: AdapterContext, jobId: string): Promise<RemoteJob> {
   const body = record(await call(context, '/contents/generations/tasks/' + encodeURIComponent(jobId)), '火山方舟查询返回无效对象');
-  const status = videoStatus(text(body.status) || 'running');
+  const rawStatus = text(body.status).toLowerCase();
+  const status = videoStatus(rawStatus || 'running');
   const content = body.content && typeof body.content === 'object' ? body.content as Json : {};
   const url = text(content.video_url);
   if (status === 'succeeded' && !url) throw new Error('火山方舟成功状态缺少视频地址');
-  return job(text(body.id) || jobId, status, { ...(url ? { artifacts: [artifact(context.connection, url, 'video/mp4')] } : {}), ...(body.error && typeof body.error === 'object' ? { error: text((body.error as Json).message) || text((body.error as Json).code) } : {}) });
+  const error = body.error && typeof body.error === 'object'
+    ? text((body.error as Json).message) || text((body.error as Json).code)
+    : rawStatus === 'expired' ? '火山方舟任务已过期' : '';
+  return job(text(body.id) || jobId, status, { ...(url ? { artifacts: [artifact(context.connection, url, 'video/mp4')] } : {}), ...(error ? { error } : {}) });
 }
 
 async function dashscopeSubmit(context: AdapterContext, input: AdapterInput): Promise<RemoteJob> {
   const image = firstImage(input);
   const duration = numberParam(input, 'durationSeconds');
-  const body = record(await call(context, '/services/aigc/video-generation/video-synthesis', {
-    model: input.model.model,
-    input: { prompt: input.prompt, ...(image ? { img_url: image.dataUrl } : {}),...(stringParam(input,'negativePrompt')?{negative_prompt:stringParam(input,'negativePrompt')}:{}) },
-    parameters: { ...(duration!==undefined ? { duration } : {}), ...(numberParam(input,'width')!==undefined?{size:numberParam(input,'width')+'*'+numberParam(input,'height')} : {}),...(numberParam(input,'seed')!==undefined?{seed:numberParam(input,'seed')}:{}) },
-  }, { extraHeaders: { 'X-DashScope-Async': 'enable' } }), '百炼接口返回无效对象');
+  const negativePrompt = stringParam(input, 'negativePrompt');
+  const seed = numberParam(input, 'seed');
+  const ratio = stringParam(input, 'aspectRatio');
+  const model = input.model.model;
+  let path = '/services/aigc/video-generation/video-synthesis';
+  let payload: Json;
+  if (isDashScopeKf2v(model)) {
+    path = '/services/aigc/image2video/video-synthesis';
+    payload = {
+      model,
+      input: {
+        prompt: input.prompt,
+        first_frame_url: image!.dataUrl,
+        last_frame_url: input.inputs[1]!.dataUrl,
+        ...(negativePrompt ? { negative_prompt: negativePrompt } : {}),
+      },
+      parameters: { ...(seed !== undefined ? { seed } : {}) },
+    };
+  } else if (isDashScopeWan27I2v(model)) {
+    const media: Json[] = [{ type: 'first_frame', url: image!.dataUrl }];
+    if (input.operation === 'first-last-frame-video') media.push({ type: 'last_frame', url: input.inputs[1]!.dataUrl });
+    payload = {
+      model,
+      input: { prompt: input.prompt, media, ...(negativePrompt ? { negative_prompt: negativePrompt } : {}) },
+      parameters: { ...(duration !== undefined ? { duration } : {}), ...(seed !== undefined ? { seed } : {}) },
+    };
+  } else if (isDashScopeWan27T2v(model)) {
+    payload = {
+      model,
+      input: { prompt: input.prompt, ...(negativePrompt ? { negative_prompt: negativePrompt } : {}) },
+      parameters: { ...(duration !== undefined ? { duration } : {}), ...(ratio ? { ratio } : {}), ...(seed !== undefined ? { seed } : {}) },
+    };
+  } else {
+    payload = {
+      model,
+      input: { prompt: input.prompt, ...(image ? { img_url: image.dataUrl } : {}), ...(negativePrompt ? { negative_prompt: negativePrompt } : {}) },
+      parameters: { ...(duration !== undefined ? { duration } : {}), ...(numberParam(input, 'width') !== undefined ? { size: numberParam(input, 'width') + '*' + numberParam(input, 'height') } : {}), ...(seed !== undefined ? { seed } : {}) },
+    };
+  }
+  const body = record(await call(context, path, payload, { extraHeaders: { 'X-DashScope-Async': 'enable' } }), '百炼接口返回无效对象');
   const output = record(body.output, '百炼接口没有返回任务');
   return job(text(output.task_id), videoStatus(text(output.task_status) || 'pending'));
 }
 async function dashscopePoll(context: AdapterContext, jobId: string): Promise<RemoteJob> {
   const body = record(await call(context, '/tasks/' + encodeURIComponent(jobId)), '百炼查询返回无效对象');
   const output = record(body.output ?? body, '百炼任务无效');
-  const status = videoStatus(text(output.task_status) || 'running');
+  const rawStatus = text(output.task_status).toLowerCase();
+  if (rawStatus === 'unknown') {
+    return job(text(output.task_id) || jobId, 'failed', { error: text(output.message) || text(output.code) || '百炼任务不存在或已过期' });
+  }
+  const status = videoStatus(rawStatus || 'running');
   const url = text(output.video_url);
   if (status === 'succeeded' && !url) throw new Error('百炼成功状态缺少视频地址');
-  return job(text(output.task_id) || jobId, status, { ...(url ? { artifacts: [artifact(context.connection, url, 'video/mp4')] } : {}), ...(text(output.message) ? { error: text(output.message) } : {}) });
+  const error = text(output.message) || text(output.code);
+  return job(text(output.task_id) || jobId, status, { ...(url ? { artifacts: [artifact(context.connection, url, 'video/mp4')] } : {}), ...(error ? { error } : {}) });
 }
 
 async function geminiVideoSubmit(context: AdapterContext, input: AdapterInput): Promise<RemoteJob> {
   const image = firstImage(input);
+  const last = input.operation === 'first-last-frame-video' ? dataImage(input.inputs[1]!.dataUrl) : undefined;
   const duration = numberParam(input, 'durationSeconds');
   const body = record(await call(context, '/models/' + encodeURIComponent(input.model.model) + ':predictLongRunning', {
-    instances: [{ prompt: input.prompt, ...(image ? { image: { bytesBase64Encoded: image.base64, mimeType: image.mime } } : {}) }],
+    instances: [{
+      prompt: input.prompt,
+      ...(image ? { image: { bytesBase64Encoded: image.base64, mimeType: image.mime } } : {}),
+      ...(last ? { lastFrame: { bytesBase64Encoded: last.base64, mimeType: last.mime } } : {}),
+    }],
     parameters: { ...(stringParam(input, 'aspectRatio') ? { aspectRatio: stringParam(input, 'aspectRatio') } : {}), ...(duration ? { durationSeconds: duration } : {}) },
   }), 'Gemini Veo 返回无效对象');
   const name = text(body.name);
@@ -360,19 +442,29 @@ async function geminiVideoPoll(context: AdapterContext, jobId: string): Promise<
   const generated = response.generateVideoResponse && typeof response.generateVideoResponse === 'object' ? response.generateVideoResponse as Json : response;
   const samples = Array.isArray(generated.generatedSamples) ? generated.generatedSamples : Array.isArray(generated.videos) ? generated.videos : [];
   const artifacts = samples.flatMap(item => {
-    const video = record(item, 'Gemini 视频产物无效').video;
-    const uri = video && typeof video === 'object' ? text((video as Json).uri) : text(record(item, 'Gemini 视频产物无效').uri);
-    return uri ? [artifact(context.connection, uri, 'video/mp4')] : [];
+    const sample = record(item, 'Gemini 视频产物无效');
+    const video = sample.video && typeof sample.video === 'object' ? sample.video as Json : undefined;
+    const uri = video ? text(video.uri) : text(sample.uri);
+    if (uri) return [artifact(context.connection, uri, 'video/mp4')];
+    const base64 = video ? text(video.bytesBase64Encoded) : text(sample.bytesBase64Encoded);
+    if (base64) return [{ base64, mimeType: (video ? text(video.mimeType) : text(sample.mimeType)) || 'video/mp4' }];
+    return [];
   });
-  if (!artifacts.length) throw new Error('Gemini Veo 成功状态缺少视频地址');
+  if (!artifacts.length) {
+    if (Array.isArray(generated.raiMediaFilteredReasons) && generated.raiMediaFilteredReasons.length) {
+      return job(text(body.name) || jobId, 'failed', { error: generated.raiMediaFilteredReasons.map(text).filter(Boolean).join('; ') || 'Gemini Veo 生成失败' });
+    }
+    throw new Error('Gemini Veo 成功状态缺少视频地址');
+  }
   return job(text(body.name) || jobId, 'succeeded', { artifacts });
 }
 
 function replicateJob(context:AdapterContext,value:unknown):RemoteJob{
   const data=record(value,'Replicate 返回无效任务'),status=videoStatus(text(data.status));
-  const url=text(data.output);
+  const url=Array.isArray(data.output)?text(data.output[0]):text(data.output);
+  const error=text(data.error);
   if(status==='succeeded'&&!url)throw new Error('Replicate 已完成任务缺少视频地址');
-  return job(text(data.id),status,url?{artifacts:[artifact(context.connection,url,'video/mp4')]}:{});
+  return job(text(data.id),status,{...(url?{artifacts:[artifact(context.connection,url,'video/mp4')]}:{}),...(error?{error}:{})});
 }
 async function replicateUpload(context:AdapterContext,dataUrl:string,filename:string){
   const separator=dataUrl.indexOf(',');
@@ -428,9 +520,9 @@ export async function pollGeneration(context: AdapterContext, protocol: Provider
 export async function cancelGeneration(context: AdapterContext, protocol: ProviderConnection['protocol'], jobId: string): Promise<RemoteJob> {
   if (protocol === 'video-gateway') return cancelVideo(context, jobId);
   if(protocol==='replicate-lipsync')return replicateJob(context,await call(context,'/predictions/'+encodeURIComponent(jobId)+'/cancel',{}));
-  if (protocol === 'openai-videos') {
-    const body = record(await call(context, '/videos/' + encodeURIComponent(jobId) + '/cancel', {}), 'OpenAI Videos 取消返回无效对象');
-    return job(text(body.id) || jobId, videoStatus(text(body.status) || 'cancelled'));
+  if (protocol === 'volc-video') {
+    await call(context, '/contents/generations/tasks/' + encodeURIComponent(jobId), undefined, { method: 'DELETE', allowEmpty: true, label: '火山方舟取消' });
+    return job(jobId, 'cancelled');
   }
   throw new Error('此协议不能确认远端取消，本地已停止等待');
 }

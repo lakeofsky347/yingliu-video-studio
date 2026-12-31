@@ -49,6 +49,22 @@ test('Gemini discovery follows opaque page tokens on the configured origin and f
   assert.deepEqual(result, { models:[{id:'veo-preview',name:'Veo Preview'}], truncated:true });
 });
 
+test('Gemini image discovery filters out non-image generateContent models', async () => {
+  const result = await discoverProviderModels(context('gemini-image', async () => Response.json({
+    models: [
+      { name:'models/gemini-nano-banana-3', displayName:'Nano Banana 3', supportedGenerationMethods:['generateContent'] },
+      { name:'models/gemini-3-pro-image', displayName:'Nano Banana Pro', supportedGenerationMethods:['generateContent'] },
+      { name:'models/gemini-2.5-flash-image', displayName:'Nano Banana', supportedGenerationMethods:['generateContent'] },
+      { name:'models/gemini-4-carbon', displayName:'Gemini 4 Carbon', supportedGenerationMethods:['generateContent'] },
+      { name:'models/gemini-3.8-flash', displayName:'Gemini 3.8 Flash', supportedGenerationMethods:['generateContent'] },
+      { name:'models/gemini-2.5-flash-preview-tts', displayName:'TTS', supportedGenerationMethods:['generateContent'] },
+      { name:'models/imagen-4.0-generate-001', displayName:'Imagen 4', supportedGenerationMethods:['generateContent'] },
+      { name:'models/gemini-omni-1.2-flash', displayName:'Omni', supportedGenerationMethods:['generateContent'] },
+    ],
+  })));
+  assert.deepEqual(result.models.map(m => m.id), ['gemini-2.5-flash-image','gemini-3-pro-image','gemini-nano-banana-3']);
+});
+
 test('Ark and DashScope discover video entries from documented directory fields', async () => {
   const ark = await discoverProviderModels(context('volc-video', async () => Response.json({data:[{id:'text',domain:'LLM'},{id:'seedance',domain:'VideoGeneration'}]})));
   assert.deepEqual(ark.models, [{id:'seedance',name:'seedance'}]);
