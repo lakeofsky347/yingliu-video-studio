@@ -82,9 +82,11 @@ export class StudioService {
   private readonly speech=new SpeechSynthesizer();
   private readonly fileOpener:ProjectFileOpener;
   private audioUrl:string|null=null;
+  private readonly resolveSpeechModel?:()=>Promise<{settings:TtsSettings;release?:()=>void}|undefined>;
   private tts:TtsSettings={endpoint:'local:say',model:'',voice:'',speed:1,enabled:false};
-  constructor(private ctx:HostContext,config:{baseDirectory?:string;restoreRecent?:boolean;fileOpener?:ProjectFileOpener}={}){
+  constructor(private ctx:HostContext,config:{baseDirectory?:string;restoreRecent?:boolean;fileOpener?:ProjectFileOpener;resolveSpeechModel?:()=>Promise<{settings:TtsSettings;release?:()=>void}|undefined>}={}){
     this.fileOpener=config.fileOpener??new ProjectFileOpener();
+    this.resolveSpeechModel=config.resolveSpeechModel;
     this.baseDirectory=resolve(config.baseDirectory??process.env.DSH_VIDEO_PROJECTS??join(homedir(),'Documents','DSHVideoProjects'));
     this.restoreRecent=config.restoreRecent!==false;
     this.store=new ProjectStore({baseDirectory:this.baseDirectory});
@@ -759,7 +761,16 @@ export class StudioService {
           this.assertIdle();const {root,project}=this.required(),operation=data.operation??data.action;
           if(operation==='synthesize'||operation==='tts'){
             const shot=project.shots.find(s=>s.id===data.shotId);const text=String(data.text??shot?.narration??'').trim();if(!text)throw new Error('请先填写旁白');
-            await this.start('audio',async signal=>{this.progress(.1,'生成配音');const asset=await this.speech.synthesize(root,{text,name:shot?shot.title+' · 配音':'配音'},await this.speechSettings(),this.settings,signal);signal.throwIfAborted();await this.enqueue(async()=>{signal.throwIfAborted();const next=structuredClone(this.required().project);next.assets.push(asset);const currentShot=next.shots.find(s=>s.id===data.shotId);if(currentShot)currentShot.narration=text;await this.persist(this.withAudioClip(next,asset.id,{...data,role:'voice',replaceVoice:true}),{},'生成配音');});},data.shotId);
+            await this.start('audio',async signal=>{
+              this.progress(.1,'生成配音');
+              const bound=await this.resolveSpeechModel?.();
+              try{
+                const speechSettings=bound?.settings??await this.speechSettings();
+                const asset=await this.speech.synthesize(root,{text,name:shot?shot.title+' · 配音':'配音'},speechSettings,this.settings,signal);
+                signal.throwIfAborted();
+                await this.enqueue(async()=>{signal.throwIfAborted();const next=structuredClone(this.required().project);next.assets.push(asset);const currentShot=next.shots.find(s=>s.id===data.shotId);if(currentShot)currentShot.narration=text;await this.persist(this.withAudioClip(next,asset.id,{...data,role:'voice',replaceVoice:true}),{},'生成配音');});
+              }finally{bound?.release?.();}
+            },data.shotId);
           }else if(operation==='add'||operation==='bind'){await this.persist(this.withAudioClip(structuredClone(project),data.assetId??data.clip?.assetId,{...data,...data.clip}),{},'添加音轨');}
           else if(operation==='update'){const next=structuredClone(project),clip=next.audioClips?.find(c=>c.id===data.clipId);if(!clip)throw new Error('音频片段不存在');Object.assign(clip,data.patch);this.fitAudio(next,data.fitDuration!==false);await this.persist(next,{},operation==='update'?'修改音轨':'删除音轨');}
           else if(operation==='remove'){const next=structuredClone(project);next.audioClips=next.audioClips?.filter(c=>c.id!==data.clipId);await this.persist(next,{},operation==='update'?'修改音轨':'删除音轨');}

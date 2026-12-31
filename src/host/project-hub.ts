@@ -2,7 +2,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import type { ProviderGroup, RpcResult, StudioSnapshot, VideoProject, TtsSettings, SessionBinding, VideoStyle } from '../shared/types.ts';
+import type { ProviderGroup, RpcResult, SpeechModelSummary, StudioSnapshot, VideoProject, TtsSettings, SessionBinding, VideoStyle } from '../shared/types.ts';
 import type { CanvasAgentPresence } from '../shared/canvas-types.ts';
 import { reconcileCanvasWithProject } from '../core/canvas.ts';
 import type { HostContext, SessionDirectoryRow } from './platform.ts';
@@ -14,7 +14,8 @@ import { MediaTaskService } from '../jobs/media-tasks.ts';
 import { mediaOutput,type MediaRequest,type MediaTask } from '../jobs/contracts.ts';
 import { WorkflowService } from '../workflows/service.ts';
 import type { WorkflowRequest } from '../workflows/contracts.ts';
-import {getMediaCapabilities} from '../models/capabilities.ts';
+import {getMediaCapabilities, getSpeechModelProfile, isMimoSpeechModel} from '../models/capabilities.ts';
+import {validateTtsSettings} from '../shared/tts-capability.ts';
 import {DIRECTOR_RULES,DIRECTOR_RULESET_VERSION,validateDirectorPlan,compileDirectorShot,patchDirectorPlan} from '../director/index.ts';
 
 import {readDirectorDocument} from '../director/document.ts';
@@ -72,17 +73,15 @@ export class ProjectHub {
       stageMedia:async(id,task,files,signal)=>(await this.service(id)).stageWorkflowMedia(task,files,signal),
       voiceIdentity:async id=>{
         await this.models.initialize();if(!this.models.snapshot().roles.some(binding=>binding.role==='speech'))return (await this.service(id)).workflowVoiceIdentity();
-        const resolved=await this.models.resolve('speech');return createHash('sha256').update(JSON.stringify({connection:resolved.connection.id,modelId:resolved.model.id,endpoint:resolved.connection.baseUrl,model:resolved.model.model,voice:String(resolved.model.parameters.voice??''),speed:Number(resolved.model.parameters.speed??1)})).digest('hex');
+        const bound=await this.resolveSpeechBinding(false);
+        return bound?bound.identity:(await this.service(id)).workflowVoiceIdentity();
       },
       voice:async(id,shotId,text,signal,expectedIdentity)=>{
         let service:StudioService,settings:TtsSettings|undefined,identity:string|undefined,release:(()=>void)|undefined;
         try{
           signal.throwIfAborted();service=await this.service(id);await this.models.initialize();
-          if(this.models.snapshot().roles.some(binding=>binding.role==='speech')){
-            const resolved=await this.models.resolve('speech');release=this.models.acquire(resolved.connection.id,resolved.model.id);
-            settings={endpoint:resolved.connection.baseUrl,model:resolved.model.model,voice:String(resolved.model.parameters.voice??''),speed:Number(resolved.model.parameters.speed??1),enabled:true,requestTimeoutMs:resolved.connection.requestTimeoutMs,apiKey:await this.models.credential(resolved.connection)};
-            identity=createHash('sha256').update(JSON.stringify({connection:resolved.connection.id,modelId:resolved.model.id,endpoint:resolved.connection.baseUrl,model:resolved.model.model,voice:settings.voice,speed:settings.speed})).digest('hex');
-          }
+          const bound=await this.resolveSpeechBinding(true);
+          if(bound){settings=bound.settings;identity=bound.identity;release=bound.release;}
           if(!settings){settings=await service.workflowVoiceSettings();identity=createHash('sha256').update(JSON.stringify({endpoint:settings.endpoint,model:settings.model,voice:settings.voice,speed:settings.speed,enabled:settings.enabled})).digest('hex');}
           if(expectedIdentity!==undefined&&identity!==expectedIdentity)throw new Error('配音配置已变化，请重新确认制作；未提交新的语音请求');
           signal.throwIfAborted();
@@ -95,7 +94,65 @@ export class ProjectHub {
     this.initialized=this.initialize();
     this.recovery=this.initialized.then(()=>this.media.recover());this.recovery.catch(()=>{});
   }
-  private makeService(restoreRecent=false){return new StudioService(this.ctx,{baseDirectory:this.baseDirectory,restoreRecent});}
+  private async resolveSpeechBinding(acquire=false):Promise<{settings:TtsSettings;identity:string;release?:()=>void}|undefined>{
+    await this.models.initialize();
+    if(!this.models.snapshot().roles.some(binding=>binding.role==='speech'))return undefined;
+    const resolved=await this.models.resolve('speech');
+    const release=acquire?this.models.acquire(resolved.connection.id,resolved.model.id):undefined;
+    try{
+      const p=resolved.model.parameters;
+      const protocol:'speech'|'mimo-speech'=resolved.connection.protocol==='mimo-speech'||isMimoSpeechModel(resolved.model.model)?'mimo-speech':'speech';
+      const voice=typeof p.voice==='string'?p.voice:'';
+      const instructions=typeof p.instructions==='string'?p.instructions:undefined;
+      const speed=typeof p.speed==='number'&&Number.isFinite(p.speed)?p.speed:1;
+      const responseFormat=p.responseFormat==='mp3'||p.response_format==='mp3'?'mp3':p.responseFormat==='wav'||p.response_format==='wav'?'wav':undefined;
+      const settings:TtsSettings={
+        endpoint:resolved.connection.baseUrl,
+        model:resolved.model.model,
+        voice,
+        ...(instructions!==undefined?{instructions}:{}),
+        ...(responseFormat?{responseFormat}:{}),
+        speed,
+        protocol,
+        enabled:true,
+        requestTimeoutMs:resolved.connection.requestTimeoutMs,
+        ...(acquire?{apiKey:await this.models.credential(resolved.connection)}:{}),
+      };
+      const identity=createHash('sha256').update(JSON.stringify({connection:resolved.connection.id,modelId:resolved.model.id,endpoint:settings.endpoint,model:settings.model,protocol:settings.protocol,voice:settings.voice,instructions:settings.instructions??'',speed:settings.speed,responseFormat:settings.responseFormat??'wav'})).digest('hex');
+      return {settings,identity,release};
+    }catch(error){
+      release?.();
+      throw error;
+    }
+  }
+  private speechModelSummary(environment:StudioSnapshot['environment']):SpeechModelSummary|undefined{
+    const state=this.models.snapshot();
+    const binding=state.roles.find(item=>item.role==='speech');
+    if(!binding)return undefined;
+    const model=state.models.find(item=>item.id===binding.modelId);
+    const connection=model&&state.connections.find(item=>item.id===model.connectionId);
+    if(!model||!connection)return undefined;
+    const p=model.parameters;
+    const protocol:'speech'|'mimo-speech'=connection.protocol==='mimo-speech'||isMimoSpeechModel(model.model)?'mimo-speech':'speech';
+    const voice=typeof p.voice==='string'?p.voice:'';
+    const instructions=typeof p.instructions==='string'?p.instructions:undefined;
+    const speed=typeof p.speed==='number'&&Number.isFinite(p.speed)?p.speed:1;
+    const responseFormat=p.responseFormat==='mp3'||p.response_format==='mp3'?'mp3':p.responseFormat==='wav'||p.response_format==='wav'?'wav':undefined;
+    const profile=getSpeechModelProfile(protocol,model.model);
+    let ready=connection.enabled&&model.enabled;
+    let message:string|undefined=ready?undefined:'所选配音模型或连接已停用。';
+    if(ready){
+      try{
+        validateTtsSettings({endpoint:connection.baseUrl,model:model.model,voice,instructions,speed,responseFormat,protocol,enabled:true},environment);
+      }catch(error){
+        ready=false;
+        message=error instanceof Error?error.message:String(error);
+      }
+    }
+    if(ready&&!message&&profile.note)message=profile.note;
+    return {connectionId:connection.id,connectionName:connection.name,modelId:model.id,modelName:model.name,model:model.model,protocol:connection.protocol,...(voice?{voice}:{}),...(instructions?{instructions}:{}),ready,...(message?{message}:{})};
+  }
+  private makeService(restoreRecent=false){return new StudioService(this.ctx,{baseDirectory:this.baseDirectory,restoreRecent,resolveSpeechModel:()=>this.resolveSpeechBinding(true)});}
   private async initialize(){
     await this.models.initialize();await this.media.initialize();
     let migrated=false;
@@ -300,7 +357,8 @@ export class ProjectHub {
     const currentSessionIds=relatedSessionIds.filter(id=>this.index.bindings[id]!.currentProjectId===snapshot.project?.id);
     const linked=(id:string|undefined)=>id&&relatedSessionIds.includes(id)?id:undefined;
     const activeSession=linked(sessionId)??linked(selected?this.selectedSession:undefined);
-    return {...snapshot,providers:this.providers,tts:this.tts??snapshot.tts,ttsConfigured:this.ttsConfigured??snapshot.ttsConfigured,sessionId:activeSession,relatedSessionIds,currentSessionIds,bindings:structuredClone(this.index.bindings),focus:selected?this.focus:undefined,projects:structuredClone(this.index.projects.filter(item=>!item.archived)),recent:snapshot.recent.filter(item=>!this.index.projects.find(entry=>entry.id===item.id)?.archived),styles:structuredClone(this.styles),activeAgents:this.activeAgentsFor(snapshot.project?.id)};
+    const speechModel=this.speechModelSummary(snapshot.environment);
+    return {...snapshot,providers:this.providers,tts:this.tts??snapshot.tts,ttsConfigured:this.ttsConfigured??snapshot.ttsConfigured,...(speechModel?{speechModel}:{}),sessionId:activeSession,relatedSessionIds,currentSessionIds,bindings:structuredClone(this.index.bindings),focus:selected?this.focus:undefined,projects:structuredClone(this.index.projects.filter(item=>!item.archived)),recent:snapshot.recent.filter(item=>!this.index.projects.find(entry=>entry.id===item.id)?.archived),styles:structuredClone(this.styles),activeAgents:this.activeAgentsFor(snapshot.project?.id)};
   }
   /** Directory-only routing metadata also works before a project is created. */
   async sessionRouting(sessionId:string,signal?:AbortSignal):Promise<{projectId?:string;routing:ProjectRouting;requiresRevision:boolean}>{

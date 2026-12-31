@@ -5,7 +5,7 @@ import {join,resolve,sep} from 'node:path';
 import type { AdapterContext, AdapterInput } from '../models/adapters/media.ts';
 import { artifactAuth, cancelGeneration, pollGeneration, submitGeneration } from '../models/adapters/official.ts';
 import { protocolKind } from '../models/protocols.ts';
-import { validateMediaRequest } from '../models/capabilities.ts';
+import { ALLOWED_IMAGE_PARAMETERS, ALLOWED_VIDEO_PARAMETERS, validateMediaRequest } from '../models/capabilities.ts';
 import {downloadArtifact,mediaSignature} from './download.ts';
 import {writeDurableFile} from '../shared/durable-file.ts';
 import {MEDIA_OPERATIONS,hasImageInputs,mediaOutput,mediaUploadDestination,type MediaTask,type MediaRequest,type MediaRegistryPort,type MediaProjectPort,type MediaTaskOptions,type RemoteJob} from './contracts.ts';
@@ -149,10 +149,9 @@ export class MediaTaskService {
     const ids=input.imageAssetIds??[];if(!Array.isArray(ids)||ids.some(id=>typeof id!=='string')||new Set(ids).size!==ids.length||ids.length>3)throw new Error('每次最多选择 3 张不同参考图片');
     if(input.operation==='image-to-video'&&(!input.allowImageUpload||ids.length===0))throw new Error('图生视频需要选择图片并明确允许本次上传');
     if(!hasImageInputs(input.operation)&&ids.length)throw new Error('此操作不支持参考图片');
-    const allowed=output==='image'?['size','quality','style','response_format','background','output_format','n']:['durationSeconds','width','height','fps','aspectRatio','seed','negativePrompt'];
+    const allowed:readonly string[]=output==='image'?ALLOWED_IMAGE_PARAMETERS:ALLOWED_VIDEO_PARAMETERS;
     if(input.parameters&&Object.keys(input.parameters).some(key=>!allowed.includes(key)))throw new Error('请求包含当前协议不支持的生成参数');
     const parameters:Record<string,string|number|boolean>={};for(const [key,value]of Object.entries({...resolved.model.parameters,...input.parameters})){if(['maxDurationSeconds','maxWidth','maxHeight','maxFps','supportsCancel'].includes(key))continue;if(!['string','number','boolean'].includes(typeof value)||typeof value==='number'&&!Number.isFinite(value)||typeof value==='string'&&value.length>4000)throw new Error('生成参数无效：'+key);parameters[key]=value;}
-    if(output==='image'){for(const [key,value]of Object.entries(parameters))if(key!=='n'&&typeof value!=='string')throw new Error('生图参数须为文本：'+key);if(parameters.n!==undefined&&(!Number.isSafeInteger(parameters.n)||Number(parameters.n)<1||Number(parameters.n)>4))throw new Error('每次生图数量须为 1–4');}
     if(parameters.negativePrompt!==undefined&&typeof parameters.negativePrompt!=='string')throw new Error('负向提示须为文本');
     for(const key of ['width','height','seed'])if(parameters[key]!==undefined&&!Number.isSafeInteger(parameters[key]))throw new Error('生成参数须为整数：'+key);
     if(parameters.aspectRatio!==undefined&&(typeof parameters.aspectRatio!=='string'||parameters.aspectRatio.length>32))throw new Error('画面比例参数无效');

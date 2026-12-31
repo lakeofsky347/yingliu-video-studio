@@ -35,6 +35,14 @@ test('one video role can default while other official video models stay in the p
     assert.equal((await registry.resolve('video')).model.id, first.id);
     assert.equal((await registry.resolve({ role: 'video', modelId: second.id })).connection.protocol, 'volc-video');
     await assert.rejects(registry.bindRole('image', second.id), /协议/);
+    const mimo = await registry.saveConnection({ id: 'mimo', name: 'MiMo', protocol: 'mimo-speech', baseUrl: 'https://api.xiaomimimo.com/v1', apiKey: 'token' });
+    const tts = await registry.saveModel({ connectionId: mimo.id, model: 'mimo-v2.5-tts' });
+    await registry.bindRole('speech', tts.id);
+    assert.equal((await registry.resolve('speech')).connection.protocol, 'mimo-speech');
+    const volcImg = await registry.saveConnection({ id: 'volc-img', name: '方舟生图', protocol: 'volc-image', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', apiKey: 'token' });
+    const imgModel = await registry.saveModel({ connectionId: volcImg.id, model: 'doubao-seedream-5-0-pro-260628' });
+    await registry.bindRole('image', imgModel.id);
+    assert.equal((await registry.resolve('image')).connection.protocol, 'volc-image');
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 

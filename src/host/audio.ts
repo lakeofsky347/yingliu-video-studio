@@ -8,6 +8,7 @@ import {spawn, type ChildProcess} from 'node:child_process';
 import {createHash, randomUUID} from 'node:crypto';
 import type {Asset, AudioClip, AudioMixSettings, EnvironmentSettings, TtsSettings, VideoProject, VideoClip} from '../shared/types.js';
 import {compileSpec} from '../core/index.js';
+import {getSpeechModelProfile,isMimoSpeechModel} from '../models/capabilities.js';
 import {ProjectStore, projectPath} from './store.js';
 import {findToolExecutable, isExecutableFile, type ToolEnvironmentOptions} from './tool-environment.js';
 
@@ -208,7 +209,10 @@ export class SpeechSynthesizer {
     if(!Number.isFinite(settings.speed)||settings.speed<.25||settings.speed>4)throw new Error('配音速度须为 0.25–4');
     if(settings.endpoint==='local:say')return this.local(root,input,settings,environment,signal);
     const endpoint=settings.endpoint.replace(/\/+$/,'');
-    if(!endpoint||!settings.model||!settings.voice)throw new Error('请配置配音 endpoint、模型和音色');
+    if(!endpoint||!settings.model)throw new Error('请配置配音 endpoint、模型和音色');
+    const isMimo=settings.protocol==='mimo-speech'||isMimoSpeechModel(settings.model);
+    if(isMimo)return this.synthesizeMimo(root,input,settings,environment,signal);
+    if(!settings.voice)throw new Error('请配置配音 endpoint、模型和音色');
     const url=new URL(endpoint.endsWith('/audio/speech')?endpoint:endpoint+'/audio/speech');
     if(!['http:','https:'].includes(url.protocol))throw new Error('配音 endpoint 须为 HTTP 或 HTTPS');
     const timeoutMs=settings.requestTimeoutMs??90000;
@@ -220,14 +224,76 @@ export class SpeechSynthesizer {
     let response:Response|undefined;
     try{
       controller.signal.throwIfAborted();await fs.mkdir(folder,{recursive:true});
-      response=await fetch(url,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json',...(settings.apiKey?{Authorization:'Bearer '+settings.apiKey}:{})},body:JSON.stringify({model:settings.model,voice:settings.voice,input:input.text,speed:settings.speed,response_format:'wav'}),signal:controller.signal});
+      const responseFormat=settings.responseFormat??'wav';
+      const body={model:settings.model,voice:settings.voice,input:input.text,speed:settings.speed,response_format:responseFormat,...(settings.instructions?.trim()?{instructions:settings.instructions.trim()}:{})};
+      response=await fetch(url,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json',...(settings.apiKey?{Authorization:'Bearer '+settings.apiKey}:{})},body:JSON.stringify(body),signal:controller.signal});
       if(!response.ok)throw new Error('配音请求失败：HTTP '+response.status);
       const limit=64*1024*1024,length=response.headers.get('content-length');
       if(length!==null&&Number(length)>limit)throw new Error('配音响应超过 64 MiB');
       if(!response.body)throw new Error('配音响应没有音频数据');let size=0;
       await pipeline(Readable.fromWeb(response.body as NodeReadableStream<Uint8Array>),new Transform({transform(chunk:Buffer,_encoding,callback){size+=chunk.byteLength;callback(size>limit?new Error('配音响应超过 64 MiB'):null,chunk);}}),createWriteStream(file,{flags:'wx',mode:0o600}),{signal:controller.signal});
       controller.signal.throwIfAborted();if(!size)throw new Error('配音响应没有音频数据');
-      return await this.store.importAudio(root,{path:file,mime:response.headers.get('content-type')?.split(';')[0]||'audio/wav',name:input.name??'模型配音',description:input.description??input.text},environment,controller.signal);
+      return await this.store.importAudio(root,{path:file,mime:response.headers.get('content-type')?.split(';')[0]||(responseFormat==='mp3'?'audio/mpeg':'audio/wav'),name:input.name??'模型配音',description:input.description??input.text},environment,controller.signal);
+    }finally{
+      clearTimeout(timer);controller.abort();this.controllers.delete(controller);signal?.removeEventListener('abort',cancel);
+      if(response?.body&&!response.body.locked)await response.body.cancel().catch(()=>{});
+      await fs.rm(folder,{recursive:true,force:true});
+    }
+  }
+  private async synthesizeMimo(root:string,input:SpeechInput,settings:TtsSettings,environment:Partial<EnvironmentSettings>,signal?:AbortSignal):Promise<Asset>{
+    const endpoint=settings.endpoint.replace(/\/+$/,'');
+    const url=new URL(endpoint.endsWith('/chat/completions')?endpoint:endpoint+'/chat/completions');
+    if(!['http:','https:'].includes(url.protocol))throw new Error('配音 endpoint 须为 HTTP 或 HTTPS');
+    const timeoutMs=settings.requestTimeoutMs??90000;
+    if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>900000)throw new Error('配音超时须为 1–900000 毫秒');
+    const profile=getSpeechModelProfile('mimo-speech',settings.model);
+    const instructions=settings.instructions?.trim()||'';
+    const voice=settings.voice.trim();
+    const format=settings.responseFormat==='mp3'?'mp3':'wav';
+    const messages:{role:'user'|'assistant';content:string}[]=[];
+    const audio:{format:'wav'|'mp3';voice?:string}={format};
+    if(profile.kind==='mimo-voicedesign'){
+      const description=instructions||voice;
+      if(!description)throw new Error('MiMo 音色设计模型需要填写音色/风格描述');
+      messages.push({role:'user',content:description},{role:'assistant',content:input.text});
+    }else if(profile.kind==='mimo-voiceclone'){
+      if(!/^data:audio\/(?:wav|mpeg|mp3);base64,[A-Za-z0-9+/]+={0,2}$/.test(voice))throw new Error('MiMo 音色克隆需要 WAV/MP3 Base64 Data URI 参考音频');
+      if(instructions)messages.push({role:'user',content:instructions});
+      messages.push({role:'assistant',content:input.text});
+      audio.voice=voice;
+    }else{
+      if(instructions)messages.push({role:'user',content:instructions});
+      messages.push({role:'assistant',content:input.text});
+      if(voice)audio.voice=voice;
+    }
+    const folder=await projectPath(root,'runtime/tts-mimo-'+randomUUID()),file=path.join(folder,'response.'+format);
+    const controller=new AbortController(),cancel=()=>controller.abort(signal?.reason??new Error('配音已取消'));this.controllers.add(controller);signal?.addEventListener('abort',cancel,{once:true});
+    if(signal?.aborted)cancel();
+    const timer=setTimeout(()=>controller.abort(new Error('配音请求超时，请查询供应商记录后决定是否重新生成')),timeoutMs);timer.unref();
+    let response:Response|undefined;
+    try{
+      controller.signal.throwIfAborted();await fs.mkdir(folder,{recursive:true});
+      response=await fetch(url,{method:'POST',redirect:'error',headers:{Accept:'application/json','Content-Type':'application/json',...(settings.apiKey?{Authorization:'Bearer '+settings.apiKey}:{})},body:JSON.stringify({model:settings.model,messages,audio}),signal:controller.signal});
+      if(!response.ok)throw new Error('配音请求失败：HTTP '+response.status);
+      const limit=64*1024*1024,length=response.headers.get('content-length');
+      if(length!==null&&Number(length)>limit)throw new Error('配音响应超过 64 MiB');
+      if(!response.body)throw new Error('配音响应没有音频数据');
+      const reader=response.body.getReader();let total=0;const chunks:Uint8Array[]=[];
+      try{
+        while(true){
+          const next=await reader.read();if(next.done)break;
+          total+=next.value.length;if(total>limit)throw new Error('配音响应超过 64 MiB');
+          chunks.push(next.value);
+        }
+      }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+      const parsed=JSON.parse(Buffer.concat(chunks).toString('utf8')) as {choices?:Array<{message?:{audio?:{data?:unknown}}}>};
+      const base64=parsed?.choices?.[0]?.message?.audio?.data;
+      if(typeof base64!=='string'||!base64)throw new Error('MiMo 配音响应没有返回音频数据');
+      const bytes=Buffer.from(base64,'base64');
+      if(!bytes.length)throw new Error('MiMo 配音响应没有返回音频数据');
+      await fs.writeFile(file,bytes,{mode:0o600});
+      controller.signal.throwIfAborted();
+      return await this.store.importAudio(root,{path:file,mime:format==='mp3'?'audio/mpeg':'audio/wav',name:input.name??'模型配音',description:input.description??input.text},environment,controller.signal);
     }finally{
       clearTimeout(timer);controller.abort();this.controllers.delete(controller);signal?.removeEventListener('abort',cancel);
       if(response?.body&&!response.body.locked)await response.body.cancel().catch(()=>{});

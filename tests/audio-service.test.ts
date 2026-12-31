@@ -7,6 +7,8 @@ import {createServer} from 'node:http';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {StudioService} from '../src/host/service.js';
+import {ProjectHub} from '../src/host/project-hub.js';
+import {SpeechSynthesizer} from '../src/host/audio.js';
 import {detectEnvironment} from '../src/host/renderer.js';
 import type {HostContext} from '../src/host/platform.js';
 import type {StudioSnapshot} from '../src/shared/types.js';
@@ -70,4 +72,51 @@ test('failed or cancelled synthesis keeps project assets, narration, clips and a
     const before=await service.snapshot();await value(service,'audio',{action:'synthesize',shotId,text:'等待取消的旁白'});await received;await value(service,'cancel');const cancelled=await settled(service);assert.equal(cancelled.task?.status,'cancelled');assert.deepEqual(cancelled.project,before.project);assert.equal(cancelled.audioUrl,before.audioUrl);
     await value(service,'tts',{endpoint:'http://127.0.0.1:'+address.port+'/fail',model:'fixture',voice:'fixture',speed:1,enabled:true});await value(service,'audio',{action:'synthesize',shotId,text:'测试明确失败'});const failed=await settled(service);assert.equal(failed.task?.status,'failed');assert.deepEqual(failed.project,before.project);assert.equal(failed.audioUrl,before.audioUrl);
   }finally{await service.dispose();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await fs.rm(base,{recursive:true,force:true});}
+});
+
+test('MiMo TTS uses /chat/completions audio schema and ProjectHub binds models.json speech role',{skip:!available},async()=>{
+  const base=await fs.mkdtemp(path.join(os.tmpdir(),'dsh-audio-mimo-'));
+  const wavFile=path.join(base,'sample.wav');await wave(wavFile,0.3);
+  const wavBase64=(await fs.readFile(wavFile)).toString('base64');
+  const requests:{url:string;body:Record<string,any>}[]=[];
+  const server=createServer(async(req,res)=>{
+    const chunks:Buffer[]=[];for await(const c of req)chunks.push(Buffer.from(c));
+    requests.push({url:req.url||'',body:JSON.parse(Buffer.concat(chunks).toString('utf8'))});
+    res.setHeader('Content-Type','application/json');
+    res.end(JSON.stringify({choices:[{message:{audio:{data:wavBase64}}}]}));
+  });
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const address=server.address();assert.ok(address&&typeof address!=='string');
+  const endpoint='http://127.0.0.1:'+address.port+'/v1';
+  const hub=new ProjectHub(context(),{baseDirectory:base});
+  try{
+    const synth=new SpeechSynthesizer();
+    const projectRoot=path.join(base,'direct');await fs.mkdir(projectRoot,{recursive:true});
+    // voicedesign must omit audio.voice
+    await synth.synthesize(projectRoot,{text:'你好世界'},{endpoint,protocol:'speech',model:'mimo-v2.5-tts-voicedesign',voice:'',instructions:'沉稳男声',speed:1,enabled:true});
+    assert.equal(requests[0]!.url,'/v1/chat/completions');
+    assert.equal(requests[0]!.body.audio.voice,undefined);
+    assert.deepEqual(requests[0]!.body.messages,[{role:'user',content:'沉稳男声'},{role:'assistant',content:'你好世界'}]);
+    // voiceclone requires data URI
+    await assert.rejects(synth.synthesize(projectRoot,{text:'克隆测试'},{endpoint,protocol:'mimo-speech',model:'mimo-v2.5-tts-voiceclone',voice:'not-a-data-uri',speed:1,enabled:true}),/Data URI/);
+    await synth.synthesize(projectRoot,{text:'克隆测试'},{endpoint,protocol:'mimo-speech',model:'mimo-v2.5-tts-voiceclone',voice:`data:audio/wav;base64,${wavBase64}`,speed:1,enabled:true});
+    assert.equal(requests[1]!.body.audio.voice,`data:audio/wav;base64,${wavBase64}`);
+    await synth.close();
+
+    // ProjectHub routes audio.synthesize through models.json speech role (even with old tts.json disabled)
+    const conn=await hub.call<{id:string}>('models.connection.save',{name:'mimo',protocol:'speech',baseUrl:endpoint,auth:'none'});
+    const model=await hub.call<{id:string}>('models.model.save',{connectionId:conn.id,model:'mimo-v2.5-tts',name:'mimo-v2.5-tts',inputModalities:['text'],outputModalities:['audio'],parameters:{voice:'Mia',instructions:'温柔女声'}});
+    await hub.call('models.role.bind',{role:'speech',modelId:model.id});
+    const created=await hub.call<StudioSnapshot>('create',{productionMode:'code_animation',title:'MiMo 绑定测试'});
+    assert.equal(created.speechModel?.ready,true);
+    assert.equal(created.speechModel?.model,'mimo-v2.5-tts');
+    const shotId=created.project!.shots[0]!.id;
+    await hub.call('audio',{projectId:created.project!.id,expectedRevision:created.project!.revision,action:'synthesize',shotId,text:'通过模型中心合成'});
+    const deadline=Date.now()+10_000;let current=await hub.call<StudioSnapshot>('current',{projectId:created.project!.id});
+    while(current.task?.status==='running'&&Date.now()<deadline){await new Promise(r=>setTimeout(r,20));current=await hub.call<StudioSnapshot>('current',{projectId:created.project!.id});}
+    assert.equal(current.task?.status,'complete',current.task?.error);
+    assert.equal(requests[2]!.url,'/v1/chat/completions');
+    assert.equal(requests[2]!.body.audio.voice,'Mia');
+    assert.equal(current.project!.audioClips!.length,1);
+  }finally{await hub.dispose();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await fs.rm(base,{recursive:true,force:true});}
 });

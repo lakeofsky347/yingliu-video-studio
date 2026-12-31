@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createProject, defaultSceneSource } from '../src/core/index.ts';
 import { StudioController } from '../src/client/controller.ts';
 import { eligibleMediaBatchShots, mediaModels, mediaUsageLabel } from '../src/client/MediaPanel.tsx';
+import { getSpeechModelProfile, recommendedInputModalities } from '../src/models/capabilities.ts';
 import type { StudioApi, StudioSnapshot } from '../src/shared/types.ts';
 import type { RegistrySnapshot } from '../src/models/contracts.ts';
 
@@ -76,4 +77,18 @@ test('large video selection is rejected before reading a browser file into memor
   const f=fixture(),controller=new StudioController(f.api);await controller.load();
   await controller.importFile({name:'large-video.mp4',type:'video/mp4',size:33*1024*1024} as File);
   assert.match(controller.getSnapshot().error,/32 MiB.*本地路径/);assert.equal(f.calls.filter(call=>call.endpoint==='import').length,0);await controller.dispose();
+});
+
+test('recommendedInputModalities and getSpeechModelProfile align model defaults with provider specs',()=>{
+  assert.deepEqual(recommendedInputModalities('dashscope-video','happywan'),['text','image']);
+  assert.deepEqual(recommendedInputModalities('dashscope-video','wan2.7-t2v'),['text']);
+  assert.deepEqual(recommendedInputModalities('images','gpt-image-1'),['text','image']);
+  assert.deepEqual(recommendedInputModalities('images','dall-e-3'),['text']);
+  assert.deepEqual(recommendedInputModalities('replicate-lipsync','sync/lipsync-2'),['video','audio']);
+  assert.deepEqual(recommendedInputModalities('mimo-speech','mimo-v2.5-tts-voicedesign'),['text']);
+  assert.equal(getSpeechModelProfile('speech','mimo-v2.5-tts-voicedesign').supportsVoice,false);
+  assert.equal(getSpeechModelProfile('speech','mimo-v2.5-tts-voicedesign').requiresInstructions,true);
+  assert.equal(getSpeechModelProfile('speech','mimo-v2.5-tts-voiceclone').supportsCloneAudioDataUri,true);
+  assert.equal(getSpeechModelProfile('speech','mimo-v2.5-tts').requiresVoice,false);
+  assert.equal(getSpeechModelProfile('speech','tts-1').requiresVoice,true);
 });

@@ -78,6 +78,21 @@ test('Ark and DashScope discover video entries from documented directory fields'
   }));
   assert.deepEqual(pages, ['1','2']);
   assert.deepEqual(dashscope.models, [{id:'wan-1',name:'万相 1'}, {id:'wan-2',name:'万相 2'}]);
+  const arkImg = await discoverProviderModels(context('volc-image', async () => Response.json({data:[{id:'seedance',domain:'VideoGeneration'},{id:'seedream',domain:'ImageGeneration'}]})));
+  assert.deepEqual(arkImg.models, [{id:'seedream',name:'seedream'}]);
+  const dashImg = await discoverProviderModels(context('dashscope-image', async (input) => {
+    assert.equal(new URL(String(input)).searchParams.get('capabilities'), 'IG');
+    return Response.json({success:true,output:{total:1,page_size:50,models:[{model:'wan2.7-image',name:'Wan Image',capabilities:['IG']},{model:'wan2.7-t2v',name:'Wan Video',capabilities:['VG']}]}});
+  }));
+  assert.deepEqual(dashImg.models, [{id:'wan2.7-image',name:'Wan Image'}]);
+  const geminiOmni = await discoverProviderModels(context('gemini-video', async () => Response.json({
+    models: [
+      {name:'models/gemini-omni-1.2-flash',displayName:'Omni 1.2 Flash',supportedGenerationMethods:['generateContent']},
+      {name:'models/gemini-omni-flash-preview',displayName:'Omni Preview',supportedGenerationMethods:['generateContent']},
+      {name:'models/veo-3.1-generate-001',displayName:'Veo 3.1',supportedGenerationMethods:['predictLongRunning']},
+    ],
+  })));
+  assert.deepEqual(geminiOmni.models.map(m => m.id), ['gemini-omni-1.2-flash','veo-3.1-generate-001']);
 });
 
 test('model directory failures do not disclose provider bodies and unsupported protocols make no request', async t => {

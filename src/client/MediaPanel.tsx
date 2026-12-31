@@ -43,6 +43,12 @@ export function MediaPanel({controller,project,selectedShot,mediaOnly=false}:{co
   const [operation,setOperation]=useState<MediaOperation>('text-to-image'),[modelId,setModelId]=useState(''),[prompt,setPrompt]=useState(''),[shotId,setShotId]=useState(selectedShot?.id||'');
   const [imageIds,setImageIds]=useState<string[]>([]),[allowUpload,setAllowUpload]=useState(false),[parameters,setParameters]=useState('{}');
   const [localPath,setLocalPath]=useState(''),[size,setSize]=useState(''),[durationSeconds,setDurationSeconds]=useState(''),[width,setWidth]=useState(''),[height,setHeight]=useState('');
+  const [aspectRatio,setAspectRatio]=useState(''),[resolution,setResolution]=useState(''),[mode,setMode]=useState(''),[imageSize,setImageSize]=useState('');
+  const [quality,setQuality]=useState(''),[style,setStyle]=useState(''),[background,setBackground]=useState(''),[outputFormat,setOutputFormat]=useState(''),[countN,setCountN]=useState('');
+  const [negativePrompt,setNegativePrompt]=useState(''),[seed,setSeed]=useState('');
+  const [generateAudio,setGenerateAudio]=useState<'default'|'true'|'false'>('default');
+  const [promptExtend,setPromptExtend]=useState<'default'|'true'|'false'>('default');
+  const [watermark,setWatermark]=useState<'default'|'true'|'false'>('default');
   const [first,setFirst]=useState(''),[last,setLast]=useState(''),[videoId,setVideoId]=useState(''),[audioId,setAudioId]=useState('');
   const [batchShots,setBatchShots]=useState<string[]>([]),batchRequest=useRef<{signature:string;id:string}>();
   const [configOpen,setConfigOpen]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
@@ -52,6 +58,11 @@ export function MediaPanel({controller,project,selectedShot,mediaOnly=false}:{co
   const output=mediaOutput(operation),lip=operation==='lip-sync-video',bookends=operation==='first-last-frame-video',compose=operation==='image-compose';
   const needsUpload=bookends||compose||lip,hasReferences=hasImageInputs(operation)||lip;
   const selectedConnection=catalog.connections.find(connection=>connection.id===selectedModel?.connectionId);
+  const capabilities=selectedConnection&&selectedModel?getMediaCapabilities({connection:selectedConnection,model:selectedModel}):null;
+  const hasParam=(key:string)=>!!capabilities?.parameters.includes(key);
+  const hideAspectForKlingImage=capabilities?.protocol==='kling-video'&&!/omni/i.test(capabilities.model)&&hasImageInputs(operation);
+  const isSeedanceAdaptiveI2v=capabilities?.protocol==='volc-video'&&hasImageInputs(operation)&&/seedance-2-[056]/i.test(capabilities.model);
+  const availableAspectRatios=hideAspectForKlingImage?[]:isSeedanceAdaptiveI2v?['adaptive']:capabilities?.aspectRatios??[];
   const matchesShot=(asset:Asset)=>!targetShot||hasShotAsset(project,targetShot,asset.id,asset.kind);
   const videos=project.assets.filter(asset=>asset.kind==='video'&&matchesShot(asset)),audio=project.assets.filter(asset=>asset.kind==='audio'&&matchesShot(asset));
   const readyInputs=lip?!!videoId&&!!audioId:bookends?!!first&&!!last&&first!==last:compose?imageIds.length>=2&&imageIds.length<=3:operation==='image-to-video'?allowUpload&&!!imageIds.length:true;
@@ -71,7 +82,7 @@ export function MediaPanel({controller,project,selectedShot,mediaOnly=false}:{co
     const expiry=setTimeout(()=>setDshRequest(undefined),Math.max(0,dshRequest.expiresAt-Date.now()));
     return ()=>clearTimeout(expiry);
   },[dshRequest]);
-  useEffect(()=>{setSize('');setDurationSeconds('');setWidth('');setHeight('');setParameters('{}');},[operation,modelId]);
+  useEffect(()=>{setSize('');setDurationSeconds('');setWidth('');setHeight('');setAspectRatio('');setResolution('');setMode('');setImageSize('');setQuality('');setStyle('');setBackground('');setOutputFormat('');setCountN('');setNegativePrompt('');setSeed('');setGenerateAudio('default');setPromptExtend('default');setWatermark('default');setParameters('{}');},[operation,modelId]);
   async function run(work:()=>Promise<void|boolean>,message:string){setBusy(true);setError('');setNotice('');try{if(await work()===false)return;await refreshTasks();setNotice(message);}catch(cause){setError(errorMessage(cause));}finally{setBusy(false);}}
   async function generate(forDsh=false){await run(async()=>{
     const value=JSON.parse(parameters||'{}');
@@ -91,8 +102,29 @@ export function MediaPanel({controller,project,selectedShot,mediaOnly=false}:{co
       if(!await confirmAction({title:forDsh?t("确认授权 DSH 请求？"):t("确认上传参考素材？"),body,confirmLabel:forDsh?t("授权并准备请求"):t("确认上传并生成")}))return false;
     }
     if(controller.getSnapshot().snapshot?.project?.id!==project.id)return false;
+    const formParameters:Record<string,string|number|boolean>={
+      ...(hasParam('size')&&size?{size}:{}),
+      ...(hasParam('imageSize')&&imageSize?{imageSize}:{}),
+      ...(hasParam('durationSeconds')&&durationSeconds?{durationSeconds:Number(durationSeconds)}:{}),
+      ...(hasParam('width')&&width?{width:Number(width)}:{}),
+      ...(hasParam('height')&&height?{height:Number(height)}:{}),
+      ...(hasParam('aspectRatio')&&aspectRatio&&!hideAspectForKlingImage?{aspectRatio}:{}),
+      ...(hasParam('resolution')&&resolution?{resolution}:{}),
+      ...(hasParam('mode')&&mode?{mode}:{}),
+      ...(hasParam('quality')&&quality?{quality}:{}),
+      ...(hasParam('style')&&style?{style}:{}),
+      ...(hasParam('background')&&background?{background}:{}),
+      ...(hasParam('output_format')&&outputFormat?{output_format:outputFormat}:{}),
+      ...(hasParam('n')&&countN?{n:Number(countN)}:{}),
+      ...(hasParam('negativePrompt')&&negativePrompt.trim()?{negativePrompt:negativePrompt.trim()}:{}),
+      ...(hasParam('seed')&&seed!==''?{seed:Number(seed)}:{}),
+      ...(hasParam('generateAudio')&&generateAudio!=='default'?{generateAudio:generateAudio==='true'}:{}),
+      ...(hasParam('promptExtend')&&promptExtend!=='default'?{promptExtend:promptExtend==='true'}:{}),
+      ...(hasParam('promptOptimizer')&&promptExtend!=='default'?{promptOptimizer:promptExtend==='true'}:{}),
+      ...(hasParam('watermark')&&watermark!=='default'?{watermark:watermark==='true'}:{}),
+    };
     const request={operation,prompt:lip?t("驱动口型同步"):prompt.trim(),modelId,shotId:shotId||undefined,...(destination?{connectionId:destination.connectionId}:{}),
-      parameters:{...value,...(output==='image'?(size?{size}:{}):{...(durationSeconds?{durationSeconds:Number(durationSeconds)}:{}),...(width?{width:Number(width)}:{}),...(height?{height:Number(height)}:{})})},
+      parameters:{...formParameters,...value},
       ...(hasImageInputs(operation)?{imageAssetIds,allowImageUpload:allowUpload}:{}),
       ...(bookends?{referenceRoles:['first_frame','last_frame']}:{}),
       ...(lip?{videoAssetId:videoId,audioAssetId:audioId}:{}),
@@ -140,6 +172,12 @@ export function MediaPanel({controller,project,selectedShot,mediaOnly=false}:{co
     <div className="vs-media-create-grid"><div>
       <div className="vs-field-pair"><label className="vs-field"><span>{t("生成方式")}</span><select aria-label={t("媒体生成方式")} value={operation} disabled={disabled} onChange={event=>setOperation(event.target.value as MediaOperation)}>{Object.entries(operationNames).map(([value,label])=><option key={value} value={value}>{t(label)}</option>)}</select></label><label className="vs-field"><span>{t("使用模型")}</span><select aria-label={t("素材生成模型")} value={modelId} disabled={disabled} onChange={event=>setModelId(event.target.value)}><option value="">{t("选择已配置模型")}</option>{catalog.connections.filter(connection=>models.some(model=>model.connectionId===connection.id)).map(connection=><optgroup key={connection.id} label={connection.name+' · '+t(protocolInfo(connection.protocol).label)}>{models.filter(model=>model.connectionId===connection.id).map(model=><option key={model.id} value={model.id}>{model.name}</option>)}</optgroup>)}</select></label></div>
       {!models.length&&<p className="vs-media-help">{t("尚无支持此操作的模型，请在模型中心添加连接与模型。")}</p>}
+      {capabilities&&<p className="vs-media-help">
+        <strong>{capabilities.verification.level==='documentation-checked'?t("已对照官方文档"):t("协议契约")}</strong>
+        {capabilities.duration?` · ${capabilities.duration.min}–${capabilities.duration.max}s`:''}
+        {capabilities.resolutions?.length?` · ${capabilities.resolutions.join('/')}`:''}
+        {capabilities.audio.output==='native'?` · ${t("原生音轨")}`:''}
+      </p>}
       {!lip&&<label className="vs-field"><span>{t("画面描述")}</span><textarea aria-label={t("素材画面描述")} rows={4} value={prompt} disabled={disabled} onChange={event=>setPrompt(event.target.value)} placeholder={t("描述主体、环境、镜头运动、风格与需要保留的细节。")}/></label>}
       <label className="vs-field"><span>{t("采用时用于")}</span><select aria-label={t("生成素材目标镜头")} value={shotId} disabled={disabled} onChange={event=>setShotId(event.target.value)}><option value="">{t("加入素材库，稍后安排")}</option>{project.shots.map(shot=><option key={shot.id} value={shot.id}>{shot.title}</option>)}</select></label>
       {(operation==='image-to-video'||compose)&&<fieldset className="vs-media-images" disabled={disabled}><legend>{t("本次参考图片")}</legend>{images.map(asset=><label key={asset.id}><input type="checkbox" checked={imageIds.includes(asset.id)} onChange={event=>setImageIds(value=>event.target.checked?[...value,asset.id]:value.filter(id=>id!==asset.id))}/>{asset.name}</label>)}{!images.length&&<p>{t("先导入图片，并绑定到所选镜头；选择“加入素材库”时可从工程图片中选择。")}</p>}{!compose&&<label className="vs-media-check"><input type="checkbox" checked={allowUpload} onChange={event=>setAllowUpload(event.target.checked)}/>{t("允许将以上选中的图片上传到此模型，用于本次生成")}</label>}</fieldset>}
@@ -156,7 +194,33 @@ export function MediaPanel({controller,project,selectedShot,mediaOnly=false}:{co
         <fieldset className="vs-media-images" disabled={disabled}>{project.shots.map(shot=>{const checked=batchShots.includes(shot.id);return <label key={shot.id}><input type="checkbox" checked={checked} disabled={!checked&&(!eligibleIds.has(shot.id)||batchShots.length>=8)} onChange={event=>setBatchShots(value=>event.target.checked?[...value,shot.id]:value.filter(id=>id!==shot.id))}/>{shot.title}</label>;})}</fieldset>
         {invalidBatch&&<p className="vs-inline-error">{t("批次包含未关联全部参考素材或未获制作许可的镜头")}</p>}
       </details>}
-      {lip?null:output==='image'?<label className="vs-field"><span>{t("图片尺寸（可留空使用默认值）")}</span><input aria-label={t("生成图片尺寸")} placeholder={String(selectedModel?.parameters.size||t("例如 1024x1024"))} value={size} disabled={disabled} onChange={event=>setSize(event.target.value)}/></label>:<><label className="vs-field"><span>{t("生成时长（秒，可留空）")}</span><input aria-label={t("生成视频时长")} type="number" min="0.1" max={Number(selectedModel?.parameters.maxDurationSeconds||120)} step="0.1" value={durationSeconds} disabled={disabled} onChange={event=>setDurationSeconds(event.target.value)} placeholder={String(selectedModel?.parameters.durationSeconds||t("服务默认"))}/></label><div className="vs-field-pair"><label className="vs-field"><span>{t("视频宽度（可留空）")}</span><input aria-label={t("生成视频宽度")} type="number" min="1" max={Number(selectedModel?.parameters.maxWidth||8192)} value={width} disabled={disabled} onChange={event=>setWidth(event.target.value)}/></label><label className="vs-field"><span>{t("视频高度（可留空）")}</span><input aria-label={t("生成视频高度")} type="number" min="1" max={Number(selectedModel?.parameters.maxHeight||8192)} value={height} disabled={disabled} onChange={event=>setHeight(event.target.value)}/></label></div></>}
+      {lip?null:output==='image'?<div className="vs-field-pair">
+        {hasParam('size')&&<label className="vs-field"><span>{t("图片尺寸（可留空使用默认值）")}</span><input aria-label={t("生成图片尺寸")} list={capabilities?.sizes?.length?'vs-image-sizes':undefined} placeholder={String(selectedModel?.parameters.size||t("例如 1024x1024"))} value={size} disabled={disabled} onChange={event=>setSize(event.target.value)}/>{capabilities?.sizes?.length?<datalist id="vs-image-sizes">{capabilities.sizes.map(v=><option key={v} value={v}/>)}</datalist>:null}</label>}
+        {hasParam('aspectRatio')&&availableAspectRatios.length>0&&<label className="vs-field"><span>{t("画面比例（可留空）")}</span><select aria-label={t("生成画面比例")} value={aspectRatio} disabled={disabled} onChange={event=>setAspectRatio(event.target.value)}><option value="">{t("服务默认")}</option>{availableAspectRatios.map(v=><option key={v} value={v}>{v}</option>)}</select></label>}
+        {hasParam('imageSize')&&capabilities?.imageSizes?.length?<label className="vs-field"><span>{t("尺寸档位（可留空）")}</span><input aria-label={t("生成尺寸档位")} list="vs-gemini-image-sizes" value={imageSize} disabled={disabled} placeholder={t("例如 1K / 2K / 4K")} onChange={event=>setImageSize(event.target.value)}/><datalist id="vs-gemini-image-sizes">{capabilities.imageSizes.map(v=><option key={v} value={v}/>)}</datalist></label>:null}
+        {hasParam('quality')&&<label className="vs-field"><span>{t("画质（可留空）")}</span><input aria-label={t("生成画质")} value={quality} disabled={disabled} placeholder="auto / high / medium / low" onChange={event=>setQuality(event.target.value)}/></label>}
+        {hasParam('output_format')&&<label className="vs-field"><span>{t("输出格式（可留空）")}</span><select aria-label={t("输出图片格式")} value={outputFormat} disabled={disabled} onChange={event=>setOutputFormat(event.target.value)}><option value="">{t("服务默认")}</option><option value="png">PNG</option><option value="jpeg">JPEG</option><option value="webp">WebP</option></select></label>}
+        {hasParam('background')&&<label className="vs-field"><span>{t("背景（可留空）")}</span><select aria-label={t("生成背景")} value={background} disabled={disabled} onChange={event=>setBackground(event.target.value)}><option value="">{t("服务默认")}</option><option value="auto">auto</option><option value="opaque">opaque</option><option value="transparent">transparent</option></select></label>}
+        {hasParam('style')&&<label className="vs-field"><span>{t("风格（可留空）")}</span><select aria-label={t("生成风格")} value={style} disabled={disabled} onChange={event=>setStyle(event.target.value)}><option value="">{t("服务默认")}</option><option value="vivid">vivid</option><option value="natural">natural</option></select></label>}
+        {hasParam('n')&&<label className="vs-field"><span>{t("生成数量（1–4）")}</span><input aria-label={t("生成图片数量")} type="number" min="1" max="4" value={countN} disabled={disabled} placeholder="1" onChange={event=>setCountN(event.target.value)}/></label>}
+      </div>:<>
+        <div className="vs-field-pair">
+          {hasParam('durationSeconds')&&capabilities?.duration&&<label className="vs-field"><span>{t("生成时长（秒，可留空）")}</span>{capabilities.duration.values?<select aria-label={t("生成视频时长")} value={durationSeconds} disabled={disabled} onChange={event=>setDurationSeconds(event.target.value)}><option value="">{t("服务默认")}</option>{capabilities.duration.values.map(v=><option key={v} value={v}>{v}s</option>)}</select>:<input aria-label={t("生成视频时长")} type="number" min={capabilities.duration.min} max={Math.min(capabilities.duration.max,Number(selectedModel?.parameters.maxDurationSeconds||capabilities.duration.max))} step={capabilities.duration.integer?'1':'0.1'} value={durationSeconds} disabled={disabled} onChange={event=>setDurationSeconds(event.target.value)} placeholder={String(selectedModel?.parameters.durationSeconds||t("服务默认"))}/>}</label>}
+          {hasParam('aspectRatio')&&availableAspectRatios.length>0&&<label className="vs-field"><span>{t("画面比例（可留空）")}</span><select aria-label={t("生成画面比例")} value={aspectRatio} disabled={disabled} onChange={event=>setAspectRatio(event.target.value)}><option value="">{t("服务默认")}</option>{availableAspectRatios.map(v=><option key={v} value={v}>{v}</option>)}</select></label>}
+          {hasParam('resolution')&&capabilities?.resolutions?.length?<label className="vs-field"><span>{t("分辨率（可留空）")}</span><select aria-label={t("生成视频分辨率")} value={resolution} disabled={disabled} onChange={event=>setResolution(event.target.value)}><option value="">{t("服务默认")}</option>{capabilities.resolutions.map(v=><option key={v} value={v}>{v}</option>)}</select></label>:null}
+          {hasParam('mode')&&capabilities?.modes?.length?<label className="vs-field"><span>{t("生成模式（可留空）")}</span><select aria-label={t("生成模式")} value={mode} disabled={disabled} onChange={event=>setMode(event.target.value)}><option value="">{t("服务默认")}</option>{capabilities.modes.map(v=><option key={v} value={v}>{v}</option>)}</select></label>:null}
+        </div>
+        {(hasParam('width')||hasParam('height'))&&<div className="vs-field-pair"><label className="vs-field"><span>{t("视频宽度（可留空）")}</span><input aria-label={t("生成视频宽度")} type="number" min="1" max={Number(selectedModel?.parameters.maxWidth||8192)} value={width} disabled={disabled} onChange={event=>setWidth(event.target.value)}/></label><label className="vs-field"><span>{t("视频高度（可留空）")}</span><input aria-label={t("生成视频高度")} type="number" min="1" max={Number(selectedModel?.parameters.maxHeight||8192)} value={height} disabled={disabled} onChange={event=>setHeight(event.target.value)}/></label></div>}
+        {(hasParam('generateAudio')||hasParam('promptExtend')||hasParam('promptOptimizer')||hasParam('watermark'))&&<div className="vs-field-pair">
+          {hasParam('generateAudio')&&<label className="vs-field"><span>{t("原生音频")}</span><select aria-label={t("原生音频开关")} value={generateAudio} disabled={disabled} onChange={event=>setGenerateAudio(event.target.value as 'default'|'true'|'false')}><option value="default">{t("服务默认")}</option><option value="true">{t("开启")}</option><option value="false">{t("关闭")}</option></select></label>}
+          {(hasParam('promptExtend')||hasParam('promptOptimizer'))&&<label className="vs-field"><span>{hasParam('promptOptimizer')?t("提示词优化"):t("提示词增强")}</span><select aria-label={t("提示词增强开关")} value={promptExtend} disabled={disabled} onChange={event=>setPromptExtend(event.target.value as 'default'|'true'|'false')}><option value="default">{t("服务默认")}</option><option value="true">{t("开启")}</option><option value="false">{t("关闭")}</option></select></label>}
+          {hasParam('watermark')&&<label className="vs-field"><span>{t("服务商水印")}</span><select aria-label={t("水印开关")} value={watermark} disabled={disabled} onChange={event=>setWatermark(event.target.value as 'default'|'true'|'false')}><option value="default">{t("服务默认")}</option><option value="true">{t("开启")}</option><option value="false">{t("关闭")}</option></select></label>}
+        </div>}
+      </>}
+      {!lip&&(hasParam('negativePrompt')||hasParam('seed'))&&<div className="vs-field-pair">
+        {hasParam('negativePrompt')&&<label className="vs-field"><span>{t("负向提示（可留空）")}</span><input aria-label={t("负向提示")} value={negativePrompt} disabled={disabled} onChange={event=>setNegativePrompt(event.target.value)} placeholder={t("不想出现的画面元素")}/></label>}
+        {hasParam('seed')&&<label className="vs-field"><span>{t("随机种子（可留空）")}</span><input aria-label={t("随机种子")} type="number" step="1" value={seed} disabled={disabled} onChange={event=>setSeed(event.target.value)}/></label>}
+      </div>}
       <details className="vs-media-advanced"><summary>{t("本次生成参数")}</summary><label className="vs-field"><span>{t("覆盖模型默认参数（JSON 对象）")}</span><textarea aria-label={t("本次素材生成参数")} rows={4} spellCheck={false} value={parameters} disabled={disabled} onChange={event=>setParameters(event.target.value)}/><small>{selectedModel?t("当前默认参数：{value}", {value: JSON.stringify(selectedModel.parameters)}):t("先选择模型。")} {t(" 参数由适配器校验。")}</small></label></details>
       <div className="vs-media-actions"><button className="vs-primary" disabled={disabled||!canGenerate} onClick={()=>void generate()}>{busy?t("正在提交…"):t("开始生成素材")}</button>
         {hasReferences&&!batchShots.length&&<button type="button" disabled={disabled||!canGenerate} onClick={()=>void generate(true)}>{t("为 DSH 准备请求")}</button>}

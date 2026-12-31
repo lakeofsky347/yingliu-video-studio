@@ -59,7 +59,11 @@ export interface VideoClip {
   id:string; shotId:string; assetId:string; trimStart:number; trimEnd?:number;
   speed:number; fit:'cover'|'contain'; audio:'mute'|'keep'|'extract';
 }
-export interface TtsSettings {endpoint:string;model:string;voice:string;apiKey?:string;speed:number;enabled:boolean;requestTimeoutMs?:number}
+export interface TtsSettings {endpoint:string;model:string;voice:string;apiKey?:string;speed:number;enabled:boolean;requestTimeoutMs?:number;protocol?:'speech'|'mimo-speech';instructions?:string;responseFormat?:'wav'|'mp3'}
+export interface SpeechModelSummary {
+  connectionId:string;connectionName:string;modelId:string;modelName:string;model:string;
+  protocol:import('../models/contracts.ts').ModelProtocol;voice?:string;instructions?:string;ready:boolean;message?:string;
+}
 export interface VideoStyle {
   id:string;name:string;description:string;prompt:string;
   sourceFormat:'markdown'|'json'|'zip'|'folder'|'custom';sourceName:string;
@@ -122,7 +126,7 @@ export interface StudioSnapshot {
   /** Revision of the published preview bytes, which may remain valid across newer spatial-only saves. */
   previewContentRevision?:number|null;
   environment:EnvironmentInfo; recent:{path:string;title:string;id:string}[];
-  sessionId?:string;focus?:{shotId?:string;frame?:number;nodeId?:string};audioUrl?:string|null;tts?:TtsSettings;ttsConfigured?:boolean;
+  sessionId?:string;focus?:{shotId?:string;frame?:number;nodeId?:string};audioUrl?:string|null;tts?:TtsSettings;ttsConfigured?:boolean;speechModel?:SpeechModelSummary;
   projects?:ProjectLocation[];history?:ProjectHistory;
   bindings?:SessionBindings;relatedSessionIds?:string[];currentSessionIds?:string[];
   routing?:{callerSessionId?:string;ownerSessionId?:string;routingSource:string};

@@ -32,14 +32,35 @@ async function json(response:Response):Promise<unknown>{
   try{while(true){const next=await reader.read();if(next.done)break;size+=next.value.length;if(size>48*1024*1024)throw new Error('媒体接口 JSON 响应超过 48 MiB');parts.push(next.value);}}finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
   try{return JSON.parse(Buffer.concat(parts).toString('utf8'));}catch{throw new Error('媒体接口返回无效 JSON');}
 }
+function parseImageDataUrl(dataUrl:string):{mime:string;base64:string}{
+  const match=/^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(dataUrl);
+  if(!match?.[1]||!match[2])throw new Error('参考图片必须是 PNG、JPEG 或 WebP');
+  return {mime:match[1],base64:match[2]};
+}
 export async function generateImage(context:AdapterContext,input:AdapterInput):Promise<RemoteJob>{
   if(context.connection.protocol!=='images')throw new MediaCapabilityError('图片兼容接口协议不匹配');
   validateMediaRequest({connection:context.connection,model:input.model},input);
-  if(input.operation!=='text-to-image')throw new Error('图片兼容接口只支持文生图');
+  if(input.operation!=='text-to-image'&&input.operation!=='image-compose')throw new Error('图片兼容接口只支持文生图');
   // Never spread provider parameters after identity fields: parameters cannot override model/prompt.
   const allowed=['size','quality','style','response_format','background','output_format','n'];const parameters=Object.fromEntries(Object.entries(input.parameters).filter(([key])=>allowed.includes(key)));
   if(parameters.n!==undefined&&(!Number.isInteger(parameters.n)||Number(parameters.n)<1||Number(parameters.n)>4))throw new Error('每次生图数量须为 1–4');
-  const data=record(await json(await request(context,'/images/generations',{...parameters,model:input.model.model,prompt:input.prompt})));
+  let response:Response;
+  if(input.operation==='image-compose'){
+    if(context.connection.auth==='bearer'&&!context.key)throw Object.assign(new Error('媒体服务凭据不可用，请配置或解锁后重试'),{code:'NEEDS_CREDENTIALS'});
+    const form=new FormData();
+    form.set('model',input.model.model);
+    form.set('prompt',input.prompt);
+    for(const [index,item] of input.inputs.entries()){
+      const parsed=parseImageDataUrl(item.dataUrl);
+      const ext=parsed.mime==='image/jpeg'?'jpg':parsed.mime==='image/webp'?'webp':'png';
+      form.append('image[]',new Blob([Buffer.from(parsed.base64,'base64')],{type:parsed.mime}),`reference-${index+1}.${ext}`);
+    }
+    for(const [key,value] of Object.entries(parameters))form.set(key,String(value));
+    response=await (context.fetch??fetch)(mediaEndpoint(context.connection,'/images/edits'),{method:'POST',redirect:'error',headers:{Accept:'application/json',...(context.connection.auth==='bearer'?{Authorization:'Bearer '+context.key}:{})},body:form,signal:AbortSignal.any([context.signal,AbortSignal.timeout(context.connection.requestTimeoutMs)])});
+  }else{
+    response=await request(context,'/images/generations',{...parameters,model:input.model.model,prompt:input.prompt});
+  }
+  const data=record(await json(response));
   if(!Array.isArray(data.data)||!data.data.length||data.data.length>4)throw new Error('生图接口没有返回有效产物');
   const outputFormat=typeof data.output_format==='string'?data.output_format:typeof parameters.output_format==='string'?parameters.output_format:'';
   const base64Mime=outputFormat==='jpeg'||outputFormat==='jpg'?'image/jpeg':outputFormat==='webp'?'image/webp':'image/png';

@@ -117,3 +117,26 @@ test('legacy confirmation cannot replace an existing revoked candidate authoriza
   const rejected=await f.service.get(task.id);assert.equal(rejected.phase,'ready');assert.equal(rejected.productionPolicyFingerprint,'initial-user-decision');
   assert.equal(adopted,0);assert.equal(f.posts,postsBeforeAdoption);
 });
+
+test('HappyWan resolution and generateAudio pass MediaTaskService parameter allowlist and preflight',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'media-cap-happywan-'));
+  const resolved:ResolvedModel={
+    connection:{id:'hw',name:'happywan',protocol:'dashscope-video',baseUrl:'https://ws.cn-beijing.maas.aliyuncs.com/api/v1',auth:'none',credentialRef:'none',enabled:true,revision:1,requestTimeoutMs:5000,concurrency:1},
+    model:{id:'hw-model',connectionId:'hw',name:'HappyWan',model:'happywan',enabled:true,inputModalities:['text','image'],outputModalities:['video'],parameters:{maxDurationSeconds:45}},
+  };
+  let body:Record<string,any>|undefined;
+  const service=new MediaTaskService(directory,
+    {resolve:async()=>structuredClone(resolved),credential:async()=>undefined},
+    {inspect:async()=>({revision:1,shotIds:['shot']}),readImage:async()=>({bytes:pngFixture,mime:'image/png'}),validateArtifact:async()=>({hasAudio:true}),applyResult:async()=>({assetIds:['a'],revision:2})},
+    {fetch:async(url,init)=>{
+      if(init?.method==='POST'){body=JSON.parse(String(init.body));return Response.json({output:{task_id:'t1',task_status:'PENDING'}});}
+      if(String(url).includes('/tasks/t1'))return Response.json({output:{task_id:'t1',task_status:'SUCCEEDED',video_url:'https://cdn.invalid/v.mp4'}});
+      return new Response(Buffer.concat([Buffer.from([0,0,0,24]),Buffer.from('ftypmp42'),Buffer.alloc(24)]),{headers:{'Content-Type':'video/mp4'}});
+    },pollIntervalMs:1},
+  );
+  t.after(async()=>{await service.dispose();await rm(directory,{recursive:true,force:true});});
+  const task=await service.generate({projectId:'project',shotId:'shot',expectedRevision:1,operation:'text-to-video',prompt:'海面',requiresAudio:true,parameters:{durationSeconds:20,aspectRatio:'16:9',resolution:'1080P',generateAudio:true,promptExtend:true,watermark:false}});
+  const done=await paused(service,task.id);
+  assert.equal(done.phase,'ready',done.error);
+  assert.deepEqual(body?.parameters,{duration:20,ratio:'16:9',resolution:'1080P',prompt_extend:true,watermark:false,audio:true});
+});

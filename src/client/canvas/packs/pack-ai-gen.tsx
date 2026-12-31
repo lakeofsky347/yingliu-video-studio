@@ -179,6 +179,12 @@ function MediaGenNodeCard({
     : models[0]?.id || '';
   const selectedModel = models.find(m => m.id === selectedModelId);
   const selectedConnection = catalog.connections.find(c => c.id === selectedModel?.connectionId);
+  const selectedCapabilities = selectedModel && selectedConnection ? getMediaCapabilities({ connection: selectedConnection, model: selectedModel }) : null;
+  const aspectRatio = typeof node.data.aspectRatio === 'string' ? node.data.aspectRatio : '';
+  const resolution = typeof node.data.resolution === 'string' ? node.data.resolution : '';
+  const hideAspect = selectedCapabilities?.protocol === 'kling-video' && !/omni/i.test(selectedCapabilities.model) && hasImageInputs(operation);
+  const aspectOptions = hideAspect ? [] : (selectedCapabilities?.protocol === 'volc-video' && hasImageInputs(operation) && /seedance-2-[056]/i.test(selectedCapabilities.model) ? ['adaptive'] : selectedCapabilities?.aspectRatios ?? []);
+  const resolutionOptions = selectedCapabilities?.resolutions ?? [];
   const selectedOutput = resolveCanvasOutputAsset(ctx.project, node);
   const generatedAssets = ctx.project.assets.filter(asset => asset.kind === mediaOutput(operation) &&
     (asset.id === selectedOutput?.id || asset.generation?.taskId === task?.id && !!task?.applied?.assetIds.includes(asset.id)) &&
@@ -237,7 +243,11 @@ function MediaGenNodeCard({
       ctx.notify(t('镜头已移除'), 'warning');
       return;
     }
-    const parameters: Record<string, string | number | boolean> = kind === 'video' && durationSeconds !== undefined ? { durationSeconds } : {};
+    const parameters: Record<string, string | number | boolean> = {
+      ...(kind === 'video' && durationSeconds !== undefined ? { durationSeconds } : {}),
+      ...(selectedCapabilities?.parameters.includes('aspectRatio') && aspectRatio && !hideAspect ? { aspectRatio } : {}),
+      ...(selectedCapabilities?.parameters.includes('resolution') && resolution ? { resolution } : {}),
+    };
     const effectiveParameters = Object.fromEntries(Object.entries({ ...selectedModel.parameters, ...parameters }).filter(([name]) => !['maxDurationSeconds', 'maxWidth', 'maxHeight', 'maxFps', 'supportsCancel'].includes(name))) as Record<string, string | number | boolean>;
     const referenceRoles = operation === 'first-last-frame-video' ? ['first_frame', 'last_frame'] : undefined;
     try {
@@ -353,6 +363,22 @@ function MediaGenNodeCard({
         <option value="">{t('加入素材库')}</option>
         {ctx.project.shots.map(shot => <option key={shot.id} value={shot.id}>{shot.title}</option>)}
       </select>
+      {kind !== 'lip-sync' && (aspectOptions.length > 0 || resolutionOptions.length > 0) && (
+        <div className="vs-ic-field-row">
+          {aspectOptions.length > 0 && selectedCapabilities?.parameters.includes('aspectRatio') && (
+            <select aria-label={t('生成画面比例')} value={aspectRatio} disabled={ctx.locked || busy} onChange={e => ctx.updateNodeData(node.id, { aspectRatio: e.target.value || null })}>
+              <option value="">{t('服务默认')}</option>
+              {aspectOptions.map(v => <option key={v} value={v}>{v}</option>)}
+            </select>
+          )}
+          {resolutionOptions.length > 0 && selectedCapabilities?.parameters.includes('resolution') && (
+            <select aria-label={t('生成视频分辨率')} value={resolution} disabled={ctx.locked || busy} onChange={e => ctx.updateNodeData(node.id, { resolution: e.target.value || null })}>
+              <option value="">{t('服务默认')}</option>
+              {resolutionOptions.map(v => <option key={v} value={v}>{v}</option>)}
+            </select>
+          )}
+        </div>
+      )}
       {kind !== 'lip-sync' && (
         <textarea
           className="vs-ic-note-input"

@@ -19,16 +19,19 @@ resolved 是现有 ResolvedModel，即 connection 和 model。request 包含 ope
 
 | 协议 | 当前适配器参考输入 | 未标用途的兼容行为 |
 |---|---|---|
-| images | 文生图 | 有参考图直接拒绝 |
+| images | 文生图；`gpt-image-1`/`1-mini`/`1.5` 支持 2–3 张多图融合（`POST /images/edits` `multipart/form-data` + `image[]`） | 多图融合使用专用生成方式 |
 | gemini-image | 文生图，已接入的 Gemini 图像 GA/兼容型号支持按顺序传入 2–3 张图做融合（`gemini-3.1-flash-lite-image` 仅文生图，`imagen-*` 明确拒绝） | 多图融合使用专用生成方式 |
+| volc-image | 文生图与 2–3 张多图融合（`POST /images/generations` `image[]`；`doubao-seedream-3-0-t2i-*` 仅文生图） | 多图融合使用专用生成方式 |
+| dashscope-image | 文生图与 2–3 张多图融合（`POST /services/aigc/multimodal-generation/generation`） | 多图融合使用专用生成方式 |
 | video-gateway | 最多 3 张图片，reference 用途 | 沿用 v1 通用图片参考 |
 | volc-video | 单首帧，已识别的 Seedance 1.0 I2V/Pro、1.5 Pro、2.0、2.5、2.6 还支持按顺序传入 `first_frame` 和 `last_frame`（`1-0-lite-t2v` 仅文生视频） | 图生视频使用单首帧语义 |
-| kling-video | 单首帧，已识别的 `kling-v1-5/v1-6/v2-1/v2-5-turbo/v2-6/v3` 支持首尾帧（`image` + `image_tail`，v1-5/v1-6/v2-1 自动加 `mode: 'pro'`）；`kling-v2-1` 仅图生/首尾帧；Omni 型号明确拒绝 | 图生视频使用单首帧语义 |
-| minimax-video | `T2V-01*` 仅文生视频；`I2V-01*`、`MiniMax-Hailuo-2.3-Fast` 仅图生视频；`MiniMax-Hailuo-02` 支持首尾帧（`last_frame_image`）；`S2V-01` 明确拒绝 | 图生视频使用单首帧语义 |
-| dashscope-video | 旧 `t2v` 仅文生视频；旧 `i2v` 与 `wan2.7-i2v` 支持首帧（`wan2.7-i2v` 使用 `input.media` 且支持首尾帧）；`wan2.2-kf2v-flash`/`wanx2.1-kf2v-plus` 仅首尾帧并走 `image2video/video-synthesis`；`r2v/videoedit/s2v/vace` 明确拒绝 | 未知型号沿用单首帧语义 |
-| gemini-video | `veo-3.1-*` 与 `veo-3.0-*` 支持首尾帧（`instances[0].lastFrame`）；`veo-2.0-generate-001` 仅单首帧；`gemini-omni-*` 明确拒绝 | 图生视频使用单首帧语义 |
+| kling-video | 单首帧，已识别的 `kling-v1-5/v1-6/v2-1/v2-5-turbo/v2-6/v3` 及 Omni（`kling-video-o1`/`kling-v3-omni`）支持首尾帧；`kling-v2-1` 仅图生/首尾帧 | 图生视频使用单首帧语义 |
+| minimax-video | `T2V-01*` 仅文生视频；`I2V-01*`、`MiniMax-Hailuo-2.3-Fast` 仅图生视频；`MiniMax-Hailuo-02` 支持首尾帧（`last_frame_image`）；`S2V-01` 支持 `character` 主体参考（`subject_reference`） | 图生视频使用单首帧语义（`S2V-01` 使用 `character`） |
+| dashscope-video | `happywan`/`happywan-prime`/`happywan-prime-us` 与 `wan2.7-i2v` 使用 `input.media` 支持首帧与首尾帧；旧 `t2v` 仅文生视频；旧 `i2v` 支持单首帧；`wan2.2-kf2v-flash`/`wanx2.1-kf2v-plus` 仅首尾帧并走 `image2video/video-synthesis`；`r2v/videoedit/s2v/vace` 明确拒绝 | 未知型号沿用单首帧语义 |
+| gemini-video | `veo-3.1-*`/`veo-3.0-*`（`instances[0].lastFrame`）与 `gemini-omni-1.2-flash`/`1.1-flash`（`/interactions`）支持首尾帧；`veo-2.0-generate-001` 仅单首帧 | 图生视频使用单首帧语义 |
 | openai-videos | 对具体模型校验单首帧输入 | 沿用单首帧语义 |
 | replicate-lipsync | `sync/lipsync-2` 接受 MP4 和 WAV，文件合计最多 32 MiB | 仅按专用口型同步操作提交 |
+| speech / mimo-speech | OpenAI Speech 走 `/audio/speech`；小米 MiMo（`mimo-speech` 或 `mimo-*tts*` 型号）走 `/chat/completions` + `audio` | `mimo-v2.5-tts-voicedesign` 省略 `audio.voice` 并使用 `user` 描述；`voiceclone` 须传音频 Data URI |
 
 多张图片、尾帧、视频及音频输入按具体操作校验。已识别的万相纯文生视频型号会拒绝首帧。首尾帧、多图融合和口型同步的上传授权绑定当前连接、模型、目标镜头和素材内容。
 
@@ -38,16 +41,19 @@ requiresAudio=true 在已核查的具体 Sora 2 和 Veo 3.1 preview 型号上识
 
 | 协议 | 当前接受的生成参数 | 关键映射或限制 |
 |---|---|---|
-| images | 未知型号：size、quality、style、response_format、background、output_format、n；`gpt-image-1*` 不接受 response_format/style；`dall-e-3` 仅 n=1 且不接受 output_format/background；`dall-e-2` 仅 size/response_format/n | 原有 /images/generations；n 为 1–4；请求参数不能覆盖 model/prompt；b64_json MIME 同时检查响应和请求中的 output_format（含 jpeg/jpg/webp） |
-| gemini-image | 暂无可调参数 | 使用 generateContent 文生图或多图融合；跳过 `thought: true` 预览分片，兼容 `inline_data.mime_type`；目录发现过滤非图像模型 |
+| images | 未知型号：size、quality、style、response_format、background、output_format、n；`gpt-image-1*` 支持 `image-compose`（不接受 response_format/style）；`dall-e-3` 仅 n=1 且不接受 output_format/background；`dall-e-2` 仅 size/response_format/n | 文生图走 `/images/generations`，多图融合走 `/images/edits` multipart `image[]`；n 为 1–4；b64_json MIME 检查 output_format |
+| gemini-image | `aspectRatio`、`imageSize`（`1K`/`2K`/`4K`，`gemini-nano-banana-3` 支持自定义 `WIDTHxHEIGHT` 且与 `aspectRatio` 互斥） | 写入 `generationConfig.imageConfig`；跳过 `thought: true` 分片；兼容 `inline_data.mime_type`；目录发现过滤非图像模型 |
+| volc-image | `size`、`response_format`、`watermark`、`seed`（`-1..2147483647`） | `POST /images/generations`；多图通过 `image[]` 传输；目录发现按 `domain=ImageGeneration` 过滤 |
+| dashscope-image | `size`（自动兼容 `WxH` → `W*H`）、`n`、`negativePrompt`、`watermark`、`promptExtend`、`seed` | `POST /services/aigc/multimodal-generation/generation`；兼容 URL 与 Data URL 输出；目录发现按 `capabilities=IG` 过滤 |
 | video-gateway | durationSeconds、width、height、fps、aspectRatio、seed、negativePrompt | v1 字段和三图透传保持兼容；role 与 requiresAudio 不新增到网关请求体 |
 | openai-videos | durationSeconds、width、height、aspectRatio | seconds 保持整数原值；尺寸为 width x height；单独 16:9/9:16 分别映射 1280x720/720x1280；同时给尺寸和画幅必须一致；移除官方不存在的 `/videos/{id}/cancel` 调用 |
-| kling-video | durationSeconds、negativePrompt；文生视频还可 aspectRatio | 图生视频和首尾帧均拒绝显式画幅控制；规范化 Base URL 末尾 `/v1`；校验响应 `code !== 0`；首尾帧写入 `image_tail` |
-| minimax-video | durationSeconds | 未实现画幅、fps、seed 等映射，明确拒绝；规范化 Base URL 末尾 `/v1`；查询和取文件均校验 `base_resp.status_code !== 0`；`MiniMax-Hailuo-02` 首尾帧写入 `last_frame_image` |
-| volc-video | durationSeconds、aspectRatio、seed | 直接写入 JSON 的 duration、ratio、seed；按操作写入首帧和尾帧角色；`expired` 映射为失败并附原因；支持 `DELETE /contents/generations/tasks/{id}` 取消 |
-| dashscope-video | 通用未知型号仅 durationSeconds；旧 t2v 支持 width、height、seed、negativePrompt；旧 i2v 与 `wan2.7-i2v` 支持 durationSeconds、seed、negativePrompt；`wan2.7-t2v` 支持 durationSeconds、aspectRatio、seed、negativePrompt；`kf2v` 支持 seed、negativePrompt | 旧 t2v 使用 `size=width*height`；`wan2.7-t2v` 使用 `parameters.ratio`；`wan2.7-i2v` 使用 `input.media`；`kf2v` 走 `/services/aigc/image2video/video-synthesis` 并传 `first_frame_url`/`last_frame_url`；`UNKNOWN` 状态映射为失败 |
-| gemini-video | durationSeconds、aspectRatio | `predictLongRunning` 支持 `lastFrame`；轮询兼容 URI 与 `bytesBase64Encoded` 并透传 `raiMediaFilteredReasons`；目录发现过滤 `gemini-omni-*` |
+| kling-video | `durationSeconds`、`negativePrompt`、`mode`（`std`/`pro`）、`cfgScale`（旧版）、`generateAudio`（`kling-v2-6`/`v3`/`v3-omni` → `sound: 'on'|'off'`）；文生及 Omni 支持 `aspectRatio` | 标准 I2V/首尾帧拒绝显式画幅控制；Omni 走 `/v1/videos/omni-video` 并传 `image_list`；`v1-5`/`v1-6`/`v2-1` 首尾帧仅 `pro` |
+| minimax-video | `durationSeconds`、`resolution`（`512P`/`768P`/`1080P`）、`promptOptimizer`、`fastPretreatment` | 规范化 Base URL 末尾 `/v1`；`Hailuo-02/2.3/2.3-Fast` 拒绝 10 秒 + 1080P；`S2V-01` 发送 `subject_reference` |
+| volc-video | `durationSeconds`、`aspectRatio`、`resolution`、`seed`、`watermark`、`generateAudio`（1.5 Pro+）、`cameraFixed`（1.0/1.5 Pro） | 直接映射 `duration`/`ratio`/`resolution`/`seed`/`watermark`/`generate_audio`/`camera_fixed`；`expired` 映射为失败；支持 `DELETE` 取消 |
+| dashscope-video | `happywan*`：`durationSeconds`（2–45）、`aspectRatio`、`resolution`（prime 含 `4K`）、`seed`、`negativePrompt`、`promptExtend`、`watermark`、`generateAudio`（→ `audio`）；`wan2.7-*`、`wan2.6-*`、旧 t2v/i2v/kf2v 分别映射对应参数 | `happywan*` 须使用工作空间域名 `https://{WorkspaceId}.{region}.maas.aliyuncs.com/api/v1`；`kf2v` 走 `image2video/video-synthesis`；`UNKNOWN` 映射为失败 |
+| gemini-video | `gemini-omni-1.2-flash`/`1.1-flash`：`durationSeconds`（3–15s，首尾帧 3–10s）、`aspectRatio`、`resolution`（`360p`/`720p`/`1080p`/`4k`）；Veo 3.1/3.0：`durationSeconds`、`aspectRatio`、`resolution`、`negativePrompt`、`seed`、`generateAudio`、`personGeneration` | Omni 走 `/interactions` 同步返回 MP4；Veo 走 `:predictLongRunning` 支持 `lastFrame`、URI/Base64 及 `raiMediaFilteredReasons` |
 | replicate-lipsync | 暂无可调参数 | 先上传视频和配音，再提交专用模型任务；兼容数组/字符串 output 并透传 `data.error` |
+| speech / mimo-speech | `voice`、`instructions`、`speed`（OpenAI Speech）、`responseFormat`（`wav`/`mp3`） | 项目中心 `speech` 角色同时驱动协作工作流与「生成镜头配音」；无绑定时回退 `tts.json` |
 
 除网关既有协议外，当前原生视频接口都拒绝 fps；精确像素尺寸只在实现了尺寸映射的 OpenAI 和已识别万相文生视频型号中接受。拒绝表示当前插件不能可靠满足该要求，并非宣称供应商永远不支持。
 

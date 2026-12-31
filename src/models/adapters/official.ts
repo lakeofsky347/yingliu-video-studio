@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import type { ModelDiscoveryResult, ProviderConnection, ProviderModelOption } from '../contracts.ts';
 import {mediaOutput,type MediaArtifact,type MediaOperation,type RemoteJob,type RemoteStatus} from '../../jobs/contracts.ts';
 import { cancelVideo, generateImage, getVideo, lookupVideo, submitVideo, type AdapterContext, type AdapterInput } from './media.ts';
-import { isDashScopeKf2v, isDashScopeWan27I2v, isDashScopeWan27T2v, validateMediaRequest } from '../capabilities.ts';
+import { isDashScopeHappyWan, isDashScopeKf2v, isDashScopeWan27I2v, isDashScopeWan27T2v, isGeminiOmniVideo, isKlingOmni, validateMediaRequest } from '../capabilities.ts';
 import { protocolInfo } from '../protocols.ts';
 
 type Json = Record<string, unknown>;
@@ -93,12 +93,20 @@ function catalogOption(value: unknown, connection: ProviderConnection, key: stri
   if (!value || typeof value !== 'object' || Array.isArray(value)) return;
   const row = value as Json;
   const source = protocolInfo(connection.protocol).modelDiscovery;
-  if (source === 'volc' && row.domain && row.domain !== 'VideoGeneration') return;
-  if (source === 'gemini' && Array.isArray(row.supportedGenerationMethods)) {
-    const method = connection.protocol === 'gemini-video' ? 'predictLongRunning' : 'generateContent';
-    if (!row.supportedGenerationMethods.includes(method)) return;
+  if (source === 'volc' && row.domain) {
+    const expectedDomain = connection.protocol === 'volc-image' ? 'ImageGeneration' : 'VideoGeneration';
+    if (row.domain !== expectedDomain) return;
   }
-  if (source === 'dashscope' && Array.isArray(row.capabilities) && !row.capabilities.includes('VG')) return;
+  if (source === 'gemini' && Array.isArray(row.supportedGenerationMethods)) {
+    const rawCandidate = text(row.name).replace(/^models\//, '').trim();
+    const isOmni = connection.protocol === 'gemini-video' && isGeminiOmniVideo(rawCandidate);
+    const method = connection.protocol === 'gemini-video' ? 'predictLongRunning' : 'generateContent';
+    if (!isOmni && !row.supportedGenerationMethods.includes(method)) return;
+  }
+  if (source === 'dashscope' && Array.isArray(row.capabilities)) {
+    const expectedCap = connection.protocol === 'dashscope-image' ? 'IG' : 'VG';
+    if (!row.capabilities.includes(expectedCap)) return;
+  }
   const rawId = source === 'gemini' ? text(row.name).replace(/^models\//, '') : text(source === 'dashscope' ? row.model : row.id);
   const id = rawId.trim();
   const safe = (value: string) => value.length > 0 && value.length <= 200 && !/[\u0000-\u001f\u007f]/.test(value) && (!key || !value.includes(key));
@@ -108,7 +116,7 @@ function catalogOption(value: unknown, connection: ProviderConnection, key: stri
     if (/(?:^|-)(?:tts|embedding|live|transcribe)(?:-|$)/i.test(id)) return;
     if (/^gemini-/i.test(id) && !/image|nano-banana/i.test(id)) return;
   }
-  if (source === 'gemini' && connection.protocol === 'gemini-video' && /^gemini-omni-/i.test(id)) return;
+  if (source === 'gemini' && connection.protocol === 'gemini-video' && /^gemini-omni-/i.test(id) && !isGeminiOmniVideo(id)) return;
   const name = text(source === 'gemini' ? row.displayName : row.name).trim();
   return { id, name: safe(name) ? name : id };
 }
@@ -129,7 +137,7 @@ export async function discoverProviderModels(context: AdapterContext): Promise<M
         query.set('pageSize', '100');
         if (token) query.set('pageToken', token);
       } else if (source === 'dashscope') {
-        query.set('capabilities', 'VG');
+        query.set('capabilities', context.connection.protocol === 'dashscope-image' ? 'IG' : 'VG');
         query.set('page_no', String(page));
         query.set('page_size', String(dashscopePageSize));
       }
@@ -204,15 +212,22 @@ function stringParam(input: AdapterInput, key: string): string | undefined {
   const value = input.parameters[key];
   return typeof value === 'string' && value ? value : undefined;
 }
+function booleanParam(input: AdapterInput, key: string): boolean | undefined {
+  const value = input.parameters[key];
+  return typeof value === 'boolean' ? value : undefined;
+}
 
 async function geminiImage(context: AdapterContext, input: AdapterInput): Promise<RemoteJob> {
   const images=input.inputs.map(image=>{
     const {mime,base64}=dataImage(image.dataUrl);
     return {inlineData:{mimeType:mime,data:base64}};
   });
+  const aspectRatio = stringParam(input, 'aspectRatio');
+  const imageSize = stringParam(input, 'imageSize');
+  const imageConfig = aspectRatio || imageSize ? { ...(aspectRatio ? { aspectRatio } : {}), ...(imageSize ? { imageSize } : {}) } : undefined;
   const data = record(await call(context, '/models/' + encodeURIComponent(input.model.model) + ':generateContent', {
     contents: [{ role: 'user', parts: [{ text: input.prompt },...images] }],
-    generationConfig: { responseModalities: ['TEXT', 'IMAGE'] },
+    generationConfig: { responseModalities: ['TEXT', 'IMAGE'], ...(imageConfig ? { imageConfig } : {}) },
   }), 'Gemini 图像接口返回无效对象');
   const candidates = Array.isArray(data.candidates) ? data.candidates : [];
   const artifacts: MediaArtifact[] = [];
@@ -230,6 +245,72 @@ async function geminiImage(context: AdapterContext, input: AdapterInput): Promis
     }
   }
   if (!artifacts.length) throw new Error('Gemini 没有返回图像');
+  return job(input.clientRequestId, 'succeeded', { artifacts });
+}
+
+async function volcImageSubmit(context: AdapterContext, input: AdapterInput): Promise<RemoteJob> {
+  const size = stringParam(input, 'size');
+  const responseFormat = stringParam(input, 'response_format');
+  const watermark = booleanParam(input, 'watermark');
+  const seed = numberParam(input, 'seed');
+  const body = record(await call(context, '/images/generations', {
+    model: input.model.model,
+    prompt: input.prompt,
+    ...(input.inputs.length ? { image: input.inputs.map(item => item.dataUrl) } : {}),
+    ...(size ? { size } : {}),
+    ...(responseFormat ? { response_format: responseFormat } : {}),
+    ...(watermark !== undefined ? { watermark } : {}),
+    ...(seed !== undefined ? { seed } : {}),
+  }), '火山方舟图像接口返回无效对象');
+  const items = Array.isArray(body.data) ? body.data : [];
+  const artifacts: MediaArtifact[] = items.map(raw => {
+    const item = record(raw, '火山方舟图像产物无效');
+    if (typeof item.b64_json === 'string' && /^[A-Za-z0-9+/]+={0,2}$/.test(item.b64_json)) return { base64: item.b64_json, mimeType: 'image/png' };
+    const url = text(item.url);
+    if (url) return artifact(context.connection, url, 'image/png');
+    throw new Error('生图产物缺少 URL 或 Base64');
+  });
+  if (!artifacts.length) throw new Error('火山方舟没有返回图像');
+  return job(input.clientRequestId, 'succeeded', { artifacts });
+}
+
+async function dashscopeImageSubmit(context: AdapterContext, input: AdapterInput): Promise<RemoteJob> {
+  const content: Json[] = [{ text: input.prompt }, ...input.inputs.map(item => ({ image: item.dataUrl }))];
+  const rawSize = stringParam(input, 'size');
+  const size = rawSize ? rawSize.replace(/^(\d+)x(\d+)$/i, '$1*$2') : undefined;
+  const n = numberParam(input, 'n');
+  const negativePrompt = stringParam(input, 'negativePrompt');
+  const watermark = booleanParam(input, 'watermark');
+  const promptExtend = booleanParam(input, 'promptExtend');
+  const seed = numberParam(input, 'seed');
+  const parameters: Json = {
+    ...(size ? { size } : {}),
+    ...(n !== undefined ? { n } : {}),
+    ...(negativePrompt ? { negative_prompt: negativePrompt } : {}),
+    ...(watermark !== undefined ? { watermark } : {}),
+    ...(promptExtend !== undefined ? { prompt_extend: promptExtend } : {}),
+    ...(seed !== undefined ? { seed } : {}),
+  };
+  const body = record(await call(context, '/services/aigc/multimodal-generation/generation', {
+    model: input.model.model,
+    input: { messages: [{ role: 'user', content }] },
+    ...(Object.keys(parameters).length ? { parameters } : {}),
+  }), '百炼图像接口返回无效对象');
+  const output = record(body.output ?? {}, '百炼图像接口没有返回结果');
+  const choices = Array.isArray(output.choices) ? output.choices : [];
+  const artifacts: MediaArtifact[] = [];
+  for (const choice of choices) {
+    const msg = record(record(choice, '百炼图像候选无效').message ?? {}, '百炼图像候选无效');
+    const parts = Array.isArray(msg.content) ? msg.content : [];
+    for (const part of parts) {
+      const value = text(record(part, '百炼图像产物无效').image);
+      if (!value) continue;
+      const dataMatch = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
+      if (dataMatch?.[1] && dataMatch[2]) artifacts.push({ base64: dataMatch[2], mimeType: dataMatch[1] });
+      else artifacts.push(artifact(context.connection, value, 'image/png'));
+    }
+  }
+  if (!artifacts.length) throw new Error('百炼没有返回图像');
   return job(input.clientRequestId, 'succeeded', { artifacts });
 }
 
@@ -274,17 +355,43 @@ async function openaiVideoPoll(context: AdapterContext, jobId: string): Promise<
 async function klingSubmit(context: AdapterContext, input: AdapterInput): Promise<RemoteJob> {
   const image = firstImage(input);
   const tail = input.operation === 'first-last-frame-video' ? dataImage(input.inputs[1]!.dataUrl) : undefined;
-  const path = v1Path(context.connection, image ? '/v1/videos/image2video' : '/v1/videos/text2video');
   const duration = numberParam(input, 'durationSeconds');
+  const mode = stringParam(input, 'mode');
+  const aspectRatio = stringParam(input, 'aspectRatio');
+  const generateAudio = booleanParam(input, 'generateAudio');
+  const cfgScale = numberParam(input, 'cfgScale');
+  if (isKlingOmni(input.model.model)) {
+    const imageList: Json[] = [];
+    if (image) imageList.push({ image_url: image.base64, type: 'first_frame' });
+    if (tail) imageList.push({ image_url: tail.base64, type: 'end_frame' });
+    const body = record(await call(context, v1Path(context.connection, '/v1/videos/omni-video'), {
+      model_name: input.model.model,
+      prompt: input.prompt,
+      ...(imageList.length ? { image_list: imageList } : {}),
+      ...(mode ? { mode } : {}),
+      ...(aspectRatio ? { aspect_ratio: aspectRatio } : {}),
+      ...(duration ? { duration: String(duration) } : {}),
+      ...(generateAudio !== undefined ? { sound: generateAudio ? 'on' : 'off' } : {}),
+    }), '可灵接口返回无效对象');
+    if (typeof body.code === 'number' && body.code !== 0) throw new Error(text(body.message) || '可灵拒绝了请求');
+    const data = record(body.data ?? body, '可灵接口没有返回任务');
+    const id = text(data.task_id);
+    if (!id) throw new Error('可灵接口没有返回任务 ID');
+    return job('omni-video:' + id, videoStatus(text(data.task_status) || 'submitted'));
+  }
+  const path = v1Path(context.connection, image ? '/v1/videos/image2video' : '/v1/videos/text2video');
+  const resolvedMode = mode ?? (tail && ['kling-v1-5', 'kling-v1-6', 'kling-v2-1'].includes(input.model.model) ? 'pro' : undefined);
   const body = record(await call(context, path, {
     model_name: input.model.model,
     prompt: input.prompt,
     ...(stringParam(input, 'negativePrompt') ? { negative_prompt: stringParam(input, 'negativePrompt') } : {}),
-    ...(stringParam(input, 'aspectRatio') ? { aspect_ratio: stringParam(input, 'aspectRatio') } : {}),
+    ...(aspectRatio ? { aspect_ratio: aspectRatio } : {}),
     ...(duration ? { duration: String(duration) } : {}),
     ...(image ? { image: image.base64 } : {}),
     ...(tail ? { image_tail: tail.base64 } : {}),
-    ...(tail && ['kling-v1-5', 'kling-v1-6', 'kling-v2-1'].includes(input.model.model) ? { mode: 'pro' } : {}),
+    ...(resolvedMode ? { mode: resolvedMode } : {}),
+    ...(generateAudio !== undefined ? { sound: generateAudio ? 'on' : 'off' } : {}),
+    ...(cfgScale !== undefined ? { cfg_scale: cfgScale } : {}),
   }), '可灵接口返回无效对象');
   if (typeof body.code === 'number' && body.code !== 0) throw new Error(text(body.message) || '可灵拒绝了请求');
   const data = record(body.data ?? body, '可灵接口没有返回任务');
@@ -311,11 +418,20 @@ async function minimaxSubmit(context: AdapterContext, input: AdapterInput): Prom
   const image = firstImage(input);
   const lastFrame = input.operation === 'first-last-frame-video' ? input.inputs[1]!.dataUrl : undefined;
   const duration = numberParam(input, 'durationSeconds');
+  const resolution = stringParam(input, 'resolution');
+  const promptOptimizer = booleanParam(input, 'promptOptimizer');
+  const fastPretreatment = booleanParam(input, 'fastPretreatment');
+  const isSubjectRef = input.model.model === 'S2V-01';
   const body = record(await call(context, v1Path(context.connection, '/v1/video_generation'), {
     model: input.model.model, prompt: input.prompt,
     ...(duration ? { duration } : {}),
-    ...(image ? { first_frame_image: image.dataUrl } : {}),
-    ...(lastFrame ? { last_frame_image: lastFrame } : {}),
+    ...(resolution ? { resolution } : {}),
+    ...(promptOptimizer !== undefined ? { prompt_optimizer: promptOptimizer } : {}),
+    ...(fastPretreatment !== undefined ? { fast_pretreatment: fastPretreatment } : {}),
+    ...(isSubjectRef && image
+      ? { subject_reference: [{ type: 'character', image: [image.dataUrl] }] }
+      : image ? { first_frame_image: image.dataUrl } : {}),
+    ...(lastFrame && !isSubjectRef ? { last_frame_image: lastFrame } : {}),
   }), 'MiniMax 接口返回无效对象');
   const base = body.base_resp && typeof body.base_resp === 'object' ? body.base_resp as Json : {};
   if (typeof base.status_code === 'number' && base.status_code !== 0) throw new Error(text(base.status_msg) || 'MiniMax 拒绝了生成请求');
@@ -342,8 +458,18 @@ async function volcSubmit(context: AdapterContext, input: AdapterInput): Promise
   const content: Json[] = [{ type: 'text', text: input.prompt }];
   if (image) content.push({ type: 'image_url', image_url: { url: image.dataUrl },role:'first_frame' });
   if(input.operation==='first-last-frame-video')content.push({type:'image_url',image_url:{url:input.inputs[1]!.dataUrl},role:'last_frame'});
-  const duration=numberParam(input,'durationSeconds'),ratio=stringParam(input,'aspectRatio'),seed=numberParam(input,'seed');
-  const body = record(await call(context, '/contents/generations/tasks', { model: input.model.model, content,...(duration!==undefined?{duration}:{}),...(ratio!==undefined?{ratio}:{}),...(seed!==undefined?{seed}:{}) }), '火山方舟接口返回无效对象');
+  const duration=numberParam(input,'durationSeconds'),ratio=stringParam(input,'aspectRatio'),resolution=stringParam(input,'resolution'),seed=numberParam(input,'seed');
+  const generateAudio=booleanParam(input,'generateAudio'),watermark=booleanParam(input,'watermark'),cameraFixed=booleanParam(input,'cameraFixed');
+  const body = record(await call(context, '/contents/generations/tasks', {
+    model: input.model.model, content,
+    ...(duration!==undefined?{duration}:{}),
+    ...(ratio!==undefined?{ratio}:{}),
+    ...(resolution!==undefined?{resolution}:{}),
+    ...(seed!==undefined?{seed}:{}),
+    ...(generateAudio!==undefined?{generate_audio:generateAudio}:{}),
+    ...(watermark!==undefined?{watermark}:{}),
+    ...(cameraFixed!==undefined?{camera_fixed:cameraFixed}:{}),
+  }), '火山方舟接口返回无效对象');
   return job(text(body.id), 'queued');
 }
 async function volcPoll(context: AdapterContext, jobId: string): Promise<RemoteJob> {
@@ -365,10 +491,38 @@ async function dashscopeSubmit(context: AdapterContext, input: AdapterInput): Pr
   const negativePrompt = stringParam(input, 'negativePrompt');
   const seed = numberParam(input, 'seed');
   const ratio = stringParam(input, 'aspectRatio');
+  const resolution = stringParam(input, 'resolution');
+  const promptExtend = booleanParam(input, 'promptExtend');
+  const watermark = booleanParam(input, 'watermark');
+  const generateAudio = booleanParam(input, 'generateAudio');
   const model = input.model.model;
+  const commonFlags: Json = {
+    ...(resolution ? { resolution } : {}),
+    ...(seed !== undefined ? { seed } : {}),
+    ...(promptExtend !== undefined ? { prompt_extend: promptExtend } : {}),
+    ...(watermark !== undefined ? { watermark } : {}),
+    ...(generateAudio !== undefined ? { audio: generateAudio } : {}),
+  };
   let path = '/services/aigc/video-generation/video-synthesis';
   let payload: Json;
-  if (isDashScopeKf2v(model)) {
+  if (isDashScopeHappyWan(model)) {
+    const media: Json[] = [];
+    if (image) media.push({ type: 'first_frame', url: image.dataUrl });
+    if (input.operation === 'first-last-frame-video') media.push({ type: 'last_frame', url: input.inputs[1]!.dataUrl });
+    payload = {
+      model,
+      input: {
+        prompt: input.prompt,
+        ...(media.length ? { media } : {}),
+        ...(negativePrompt ? { negative_prompt: negativePrompt } : {}),
+      },
+      parameters: {
+        ...(duration !== undefined ? { duration } : {}),
+        ...(ratio ? { ratio } : {}),
+        ...commonFlags,
+      },
+    };
+  } else if (isDashScopeKf2v(model)) {
     path = '/services/aigc/image2video/video-synthesis';
     payload = {
       model,
@@ -378,7 +532,7 @@ async function dashscopeSubmit(context: AdapterContext, input: AdapterInput): Pr
         last_frame_url: input.inputs[1]!.dataUrl,
         ...(negativePrompt ? { negative_prompt: negativePrompt } : {}),
       },
-      parameters: { ...(seed !== undefined ? { seed } : {}) },
+      parameters: { ...commonFlags },
     };
   } else if (isDashScopeWan27I2v(model)) {
     const media: Json[] = [{ type: 'first_frame', url: image!.dataUrl }];
@@ -386,19 +540,19 @@ async function dashscopeSubmit(context: AdapterContext, input: AdapterInput): Pr
     payload = {
       model,
       input: { prompt: input.prompt, media, ...(negativePrompt ? { negative_prompt: negativePrompt } : {}) },
-      parameters: { ...(duration !== undefined ? { duration } : {}), ...(seed !== undefined ? { seed } : {}) },
+      parameters: { ...(duration !== undefined ? { duration } : {}), ...commonFlags },
     };
   } else if (isDashScopeWan27T2v(model)) {
     payload = {
       model,
       input: { prompt: input.prompt, ...(negativePrompt ? { negative_prompt: negativePrompt } : {}) },
-      parameters: { ...(duration !== undefined ? { duration } : {}), ...(ratio ? { ratio } : {}), ...(seed !== undefined ? { seed } : {}) },
+      parameters: { ...(duration !== undefined ? { duration } : {}), ...(ratio ? { ratio } : {}), ...commonFlags },
     };
   } else {
     payload = {
       model,
       input: { prompt: input.prompt, ...(image ? { img_url: image.dataUrl } : {}), ...(negativePrompt ? { negative_prompt: negativePrompt } : {}) },
-      parameters: { ...(duration !== undefined ? { duration } : {}), ...(numberParam(input, 'width') !== undefined ? { size: numberParam(input, 'width') + '*' + numberParam(input, 'height') } : {}), ...(seed !== undefined ? { seed } : {}) },
+      parameters: { ...(duration !== undefined ? { duration } : {}), ...(numberParam(input, 'width') !== undefined ? { size: numberParam(input, 'width') + '*' + numberParam(input, 'height') } : {}), ...commonFlags },
     };
   }
   const body = record(await call(context, path, payload, { extraHeaders: { 'X-DashScope-Async': 'enable' } }), '百炼接口返回无效对象');
@@ -419,17 +573,67 @@ async function dashscopePoll(context: AdapterContext, jobId: string): Promise<Re
   return job(text(output.task_id) || jobId, status, { ...(url ? { artifacts: [artifact(context.connection, url, 'video/mp4')] } : {}), ...(error ? { error } : {}) });
 }
 
+async function geminiOmniSubmit(context: AdapterContext, input: AdapterInput): Promise<RemoteJob> {
+  const aspectRatio = stringParam(input, 'aspectRatio');
+  const resolution = stringParam(input, 'resolution');
+  const duration = numberParam(input, 'durationSeconds');
+  const responseFormat: Json = {
+    type: 'video',
+    ...(aspectRatio ? { aspect_ratio: aspectRatio } : {}),
+    ...(resolution ? { resolution } : {}),
+    ...(duration !== undefined ? { duration: `${duration}s` } : {}),
+  };
+  const parts: Json[] = input.inputs.map(item => {
+    const parsed = dataImage(item.dataUrl);
+    return { type: 'image', data: parsed.base64, mime_type: parsed.mime };
+  });
+  const body = record(await call(context, '/interactions', {
+    model: input.model.model,
+    input: parts.length ? [...parts, { type: 'text', text: input.prompt }] : input.prompt,
+    ...(Object.keys(responseFormat).length > 1 ? { response_format: responseFormat } : {}),
+  }), 'Gemini Omni 返回无效对象');
+  const steps = Array.isArray(body.steps) ? body.steps : [];
+  const artifacts: MediaArtifact[] = [];
+  for (const step of steps) {
+    const stepObj = record(step, 'Gemini Omni 步骤无效');
+    const content = Array.isArray(stepObj.content) ? stepObj.content : [];
+    for (const part of content) {
+      const partObj = record(part, 'Gemini Omni 分片无效');
+      if (partObj.type !== 'video') continue;
+      const mimeType = text(partObj.mime_type) || 'video/mp4';
+      if (typeof partObj.data === 'string' && partObj.data) artifacts.push({ base64: partObj.data, mimeType });
+      else if (typeof partObj.uri === 'string' && partObj.uri) artifacts.push(artifact(context.connection, partObj.uri, mimeType));
+    }
+  }
+  if (!artifacts.length) throw new Error('Gemini Omni 没有返回视频');
+  return job(text(body.id) || input.clientRequestId, 'succeeded', { artifacts });
+}
 async function geminiVideoSubmit(context: AdapterContext, input: AdapterInput): Promise<RemoteJob> {
+  if (isGeminiOmniVideo(input.model.model)) return geminiOmniSubmit(context, input);
   const image = firstImage(input);
   const last = input.operation === 'first-last-frame-video' ? dataImage(input.inputs[1]!.dataUrl) : undefined;
   const duration = numberParam(input, 'durationSeconds');
+  const aspectRatio = stringParam(input, 'aspectRatio');
+  const resolution = stringParam(input, 'resolution');
+  const negativePrompt = stringParam(input, 'negativePrompt');
+  const seed = numberParam(input, 'seed');
+  const generateAudio = booleanParam(input, 'generateAudio');
+  const personGeneration = stringParam(input, 'personGeneration');
   const body = record(await call(context, '/models/' + encodeURIComponent(input.model.model) + ':predictLongRunning', {
     instances: [{
       prompt: input.prompt,
       ...(image ? { image: { bytesBase64Encoded: image.base64, mimeType: image.mime } } : {}),
       ...(last ? { lastFrame: { bytesBase64Encoded: last.base64, mimeType: last.mime } } : {}),
     }],
-    parameters: { ...(stringParam(input, 'aspectRatio') ? { aspectRatio: stringParam(input, 'aspectRatio') } : {}), ...(duration ? { durationSeconds: duration } : {}) },
+    parameters: {
+      ...(aspectRatio ? { aspectRatio } : {}),
+      ...(duration ? { durationSeconds: duration } : {}),
+      ...(resolution ? { resolution } : {}),
+      ...(negativePrompt ? { negativePrompt } : {}),
+      ...(seed !== undefined ? { seed } : {}),
+      ...(generateAudio !== undefined ? { generateAudio } : {}),
+      ...(personGeneration ? { personGeneration } : {}),
+    },
   }), 'Gemini Veo 返回无效对象');
   const name = text(body.name);
   return job(name, 'queued');
@@ -492,6 +696,8 @@ export async function submitGeneration(context: AdapterContext, input: AdapterIn
   switch (context.connection.protocol) {
     case 'images': return generateImage(context, input);
     case 'gemini-image': return geminiImage(context, input);
+    case 'volc-image': return volcImageSubmit(context, input);
+    case 'dashscope-image': return dashscopeImageSubmit(context, input);
     case 'video-gateway': return submitVideo(context, input);
     case 'openai-videos': return openaiVideoSubmit(context, input);
     case 'kling-video': return klingSubmit(context, input);
