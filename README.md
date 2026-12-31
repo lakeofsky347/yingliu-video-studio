@@ -53,8 +53,8 @@ winget install Gyan.FFmpeg
 
 ### 2. 安装并启用插件
 
-- **在线安装（推荐）：** 打开 **DSH Desktop → 插件管理 → 添加插件**，输入 `yingliu-video-studio@3.0.0`，安装并启用。
-- **离线安装：** 从 [Releases](https://github.com/lakeofsky347/yingliu-video-studio/releases) 下载 `yingliu-video-studio-3.0.0.tgz`，在 **插件管理 → 添加插件** 中填入其绝对路径并启用。
+- **在线安装（推荐）：** 打开 **DSH Desktop → 插件管理 → 添加插件**，输入 `yingliu-video-studio@3.0.1`，安装并启用。
+- **离线安装：** 从 [Releases](https://github.com/lakeofsky347/yingliu-video-studio/releases) 下载 `yingliu-video-studio-3.0.1.tgz`，在 **插件管理 → 添加插件** 中填入其绝对路径并启用。
 
 ### 3. 完成首次环境检查与模型配置
 
@@ -154,6 +154,7 @@ flowchart LR
 - [x] [v1.0](./docs/RELEASE-1.0.0.md) — 监视器逐帧预览、时间线排序、属性检查器与本地确定性渲染
 - [x] [v2.0](./docs/RELEASE-2.0.0.md) — 120 镜导演计划、Blender 白模预演、字幕与 OTIO / FCPXML / EDL 剪辑交换
 - [x] [v3.0](./docs/RELEASE-3.0.0.md) — 插件式无限画布内核、`CanvasPluginSDK`、现代液态玻璃 / 经典双前端与对话模式确认
+- [x] [v3.0.1](./docs/RELEASE-3.0.1.md) — 对齐 9 个多模态模型协议与官方文档能力矩阵，修复发现过滤、参数校验与状态/取消处理
 - [ ] v3.1 — 大规模画布视口裁剪优化（100–1000 节点）与更多第三方画布节点包示例 *(欢迎 PR!)*
 - [ ] v3.2 — 更多开箱风格模板、社区媒体协议适配器与跨平台渲染基准扩展
 
