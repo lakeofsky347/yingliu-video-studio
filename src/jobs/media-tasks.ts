@@ -5,7 +5,7 @@ import {join,resolve,sep} from 'node:path';
 import type { AdapterContext, AdapterInput } from '../models/adapters/media.ts';
 import { artifactAuth, cancelGeneration, pollGeneration, submitGeneration } from '../models/adapters/official.ts';
 import { protocolKind } from '../models/protocols.ts';
-import { ALLOWED_IMAGE_PARAMETERS, ALLOWED_VIDEO_PARAMETERS, validateMediaRequest } from '../models/capabilities.ts';
+import { ALLOWED_IMAGE_PARAMETERS, ALLOWED_VIDEO_PARAMETERS, isDashScopeHappyWan, validateMediaRequest } from '../models/capabilities.ts';
 import {downloadArtifact,mediaSignature} from './download.ts';
 import {writeDurableFile} from '../shared/durable-file.ts';
 import {MEDIA_OPERATIONS,hasImageInputs,mediaOutput,mediaUploadDestination,type MediaTask,type MediaRequest,type MediaRegistryPort,type MediaProjectPort,type MediaTaskOptions,type RemoteJob} from './contracts.ts';
@@ -70,6 +70,14 @@ export class MediaTaskService {
       return discard();
     });
   }
+  /** Run the same local validation without reserving a slot, consuming consent or submitting. */
+  async preflight(request:MediaRequest){
+    const task=await this.prepareTask(structuredClone(request));
+    return {ok:true,operation:task.operation,projectId:task.projectId,revision:task.startRevision,model:task.model.model,
+      imageCount:task.imageAssetIds.length,referenceRoles:task.referenceRoles,requiresAudio:task.requiresAudio,
+      durationSeconds:task.parameters.durationSeconds,resolution:task.parameters.resolution,aspectRatio:task.parameters.aspectRatio,
+      ...(this.tasks.has(task.id)?{existingTaskId:task.id}:{})};
+  }
   generateBatch(batchId:string,items:MediaRequest[]):Promise<MediaTask[]>{
     const captured=structuredClone(items);
     return this.submit(async()=>{
@@ -122,7 +130,8 @@ export class MediaTaskService {
   }
   private async prepareTask(input:MediaRequest,options:{confirmation?:{destination:unknown};requireScopedConsent?:boolean}={}):Promise<MediaTask>{
     await this.initialize();if(this.stopped)throw new Error('媒体任务服务正在关闭');
-    if(!input||!MEDIA_OPERATIONS.includes(input.operation)||typeof input.projectId!=='string'||typeof input.prompt!=='string'||!input.prompt.trim()||input.prompt.length>20000)throw new Error('请填写有效的工程、生成类型和提示词');
+    if(!input||!MEDIA_OPERATIONS.includes(input.operation)||typeof input.projectId!=='string'||typeof input.prompt!=='string'||!input.prompt.trim())throw new Error('请填写有效的工程、生成类型和提示词');
+    if(input.prompt.length>50000)throw new Error('提示词超过模型允许的字符数');
     if(input.clientRequestId!==undefined){
       if(typeof input.clientRequestId!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,199}$/.test(input.clientRequestId))throw new Error('稳定生成请求 ID 无效');
       const existing=options.confirmation?undefined:[...this.tasks.values()].find(task=>task.clientRequestId===input.clientRequestId);
@@ -134,6 +143,8 @@ export class MediaTaskService {
     if(input.shotId&&!project.shotIds.includes(input.shotId))throw new Error('生成目标镜头不存在');
     const productionPolicyFingerprint=await this.projects.authorizeOperation?.(input.projectId,input.operation,input.shotId);
     const resolved=await this.registry.resolve({role:mediaOutput(input.operation),...(input.modelId?{modelId:input.modelId}:{}),...(input.connectionId?{connectionId:input.connectionId}:{})});
+    const happyWan=resolved.connection.protocol==='dashscope-video'&&isDashScopeHappyWan(resolved.model.model);
+    if(happyWan?[...input.prompt.trim()].length>25000:input.prompt.length>20000)throw new Error('提示词超过模型允许的字符数');
     if(options.confirmation){
       const shown=options.confirmation.destination;
       if(!shown||typeof shown!=='object'||Object.entries(mediaUploadDestination(resolved)).some(([key,value])=>(shown as Record<string,unknown>)[key]!==value)){
@@ -155,7 +166,7 @@ export class MediaTaskService {
     if(parameters.negativePrompt!==undefined&&typeof parameters.negativePrompt!=='string')throw new Error('负向提示须为文本');
     for(const key of ['width','height','seed'])if(parameters[key]!==undefined&&!Number.isSafeInteger(parameters[key]))throw new Error('生成参数须为整数：'+key);
     if(parameters.aspectRatio!==undefined&&(typeof parameters.aspectRatio!=='string'||parameters.aspectRatio.length>32))throw new Error('画面比例参数无效');
-    for(const [key,limitKey]of [['durationSeconds','maxDurationSeconds'],['width','maxWidth'],['height','maxHeight'],['fps','maxFps']] as const){const value=parameters[key],hardLimit={durationSeconds:120,width:8192,height:8192,fps:120}[key],configured=resolved.model.parameters[limitKey];if(configured!==undefined&&(typeof configured!=='number'||!Number.isFinite(configured)||configured<=0))throw new Error('模型参数上限无效：'+limitKey);const limit=Math.min(hardLimit,typeof configured==='number'?configured:hardLimit);if(value!==undefined&&(typeof value!=='number'||value<=0||value>limit))throw new Error('生成参数超过模型范围：'+key);}
+    for(const [key,limitKey]of [['durationSeconds','maxDurationSeconds'],['width','maxWidth'],['height','maxHeight'],['fps','maxFps']] as const){const value=parameters[key],hardLimit={durationSeconds:120,width:8192,height:8192,fps:120}[key],configured=resolved.model.parameters[limitKey];if(configured!==undefined&&(typeof configured!=='number'||!Number.isFinite(configured)||configured<=0))throw new Error('模型参数上限无效：'+limitKey);const limit=Math.min(hardLimit,typeof configured==='number'?configured:hardLimit);if(key==='durationSeconds'&&value===-1&&happyWan)continue;if(value!==undefined&&(typeof value!=='number'||value<=0||value>limit))throw new Error('生成参数超过模型范围：'+key);}
     validateMediaRequest(resolved,{operation:input.operation,parameters,imageAssetIds:ids,referenceRoles:input.referenceRoles,requiresAudio:input.requiresAudio,videoAssetId:input.videoAssetId,audioAssetId:input.audioAssetId});
     const now=new Date().toISOString(),task:MediaTask={version:1,id:randomUUID(),clientRequestId:input.clientRequestId??randomUUID(),projectId:input.projectId,...(input.shotId?{shotId:input.shotId}:{}),startRevision:project.revision,operation:input.operation,prompt:input.prompt.trim(),imageAssetIds:[...ids],inputHashes:[],connection:structuredClone(resolved.connection),model:structuredClone(resolved.model),parameters,phase:'pending',observation:'active',progress:0,message:'等待生成',createdAt:now,updatedAt:now,files:[],resumeOnStart:true,...(input.ownerSessionId?{ownerSessionId:input.ownerSessionId}:{})};
     task.productionPolicyFingerprint=productionPolicyFingerprint;
@@ -223,12 +234,32 @@ export class MediaTaskService {
       await wait(this.options.pollIntervalMs??1500,signal);remote=await pollGeneration(await this.context(task,signal),task.connection.protocol,task.operation,task.remoteJobId,task.clientRequestId);if(!remote)throw new Error('没有查到生成任务');this.applyRemote(task,remote);await this.persist(task);
     }
     signal.throwIfAborted();if(task.remoteStatus!=='succeeded')return;
-    let total=0;const files=[];for(let index=0;index<(task.artifacts?.length??0);index++){
+    let total=0;const files:MediaTask['files']=[];
+    const wantTail=task.parameters.returnLastFrame===true&&(task.connection.protocol==='volc-video'||
+      task.connection.protocol==='dashscope-video'&&isDashScopeHappyWan(task.model.model));
+    for(const [index,artifact] of (task.artifacts??[]).entries()){
+      const tail=artifact.role==='last_frame';
+      if(tail&&!wantTail)continue;
       task.phase='downloading';task.message='下载生成素材 '+(index+1);await this.persist(task);
-      const file=await downloadArtifact(task.artifacts![index]!,join(this.directory,task.id),index,{signal,fetch:this.options.fetch,maxBytes:Math.min(this.options.maxArtifactBytes??512*1024*1024,(this.options.maxTaskBytes??1024*1024*1024)-total),expected:mediaOutput(task.operation),...(task.artifacts![index]?.sameOriginAuth?{authorization:artifactAuth(task.connection,await this.registry.credential(task.connection))}:{})});total+=file.bytes;
-      task.phase='validating';task.message='检查真实媒体格式';await this.persist(task);const metadata=await this.projects.validateArtifact(file.path,file.mimeType,task.projectId,signal);signal.throwIfAborted();if((task.requiresAudio||task.operation==='lip-sync-video')&&metadata.hasAudio!==true)throw new Error('生成视频缺少要求的原生音轨，保留结果但不能作为合格候选采用');files.push({...file,metadata});
+      try{
+        const file=await downloadArtifact(artifact,join(this.directory,task.id),index,{signal,fetch:this.options.fetch,
+          maxBytes:Math.min(this.options.maxArtifactBytes??512*1024*1024,(this.options.maxTaskBytes??1024*1024*1024)-total),expected:tail?'image':mediaOutput(task.operation),
+          ...(artifact.sameOriginAuth?{authorization:artifactAuth(task.connection,await this.registry.credential(task.connection))}:{})});
+        total+=file.bytes;
+        task.phase='validating';task.message='检查真实媒体格式';await this.persist(task);
+        const metadata=await this.projects.validateArtifact(file.path,file.mimeType,task.projectId,signal);signal.throwIfAborted();
+        if(!tail&&(task.requiresAudio||task.operation==='lip-sync-video')&&metadata.hasAudio!==true)throw new Error('生成视频缺少要求的原生音轨，保留结果但不能作为合格候选采用');
+        files.push({...file,metadata,...(tail?{role:'last_frame' as const}:{})});
+      }catch(error){
+        // A missing optional image must not discard the validated paid video.
+        if(!tail||signal.aborted)throw error;
+      }
     }
-    if(!files.length)throw new Error('生成结果没有可采用素材');task.files=files;task.metrics??={};task.metrics.readyAt=new Date().toISOString();task.metrics.downloadBytes=total;if(task.metrics.remoteCompletedAt)task.metrics.downloadMs=Date.parse(task.metrics.readyAt)-Date.parse(task.metrics.remoteCompletedAt);task.phase='ready';task.progress=1;task.message='素材已就绪，等待采用';task.observation='paused';delete task.error;await this.persist(task);
+    if(!files.some(file=>!file.role))throw new Error('生成结果没有可采用素材');
+    const tailMissing=wantTail&&!files.some(file=>file.role==='last_frame');
+    task.files=files;task.metrics??={};task.metrics.readyAt=new Date().toISOString();task.metrics.downloadBytes=total;
+    if(task.metrics.remoteCompletedAt)task.metrics.downloadMs=Date.parse(task.metrics.readyAt)-Date.parse(task.metrics.remoteCompletedAt);
+    task.phase='ready';task.progress=1;task.message=tailMissing?'视频已就绪，未取得尾帧图片':'素材已就绪，等待采用';task.observation='paused';delete task.error;await this.persist(task);
   }catch(error){
     task.observation='paused';task.error=await this.redact(task,errorText(error));if(signal.aborted){task.message='已停止本地等待，云端状态以查询结果为准';}
     else if(error instanceof Error&&'submissionUncertain' in error&&error.submissionUncertain===false){task.phase='failed';task.usage={...task.usage,cost:0};task.message='提交前校验失败，未发起生成请求';}
@@ -255,16 +286,37 @@ export class MediaTaskService {
       for(const file of task.files){const actual=await realpath(file.path),base=await realpath(join(this.directory,task.id));if(!actual.startsWith(base+sep))throw new Error('生成素材路径越界');const info=await stat(actual);if(!info.isFile()||info.size!==file.bytes)throw new Error('生成素材已变化');const hash=createHash('sha256');for await(const chunk of createReadStream(actual))hash.update(chunk);if(hash.digest('hex')!==file.sha256)throw new Error('生成素材校验失败');await this.projects.validateArtifact(actual,file.mimeType,task.projectId);}
     return structuredClone(task.files);
   }
-  apply(taskId:string,expectedRevision:number,confirmLegacyPolicy=false):Promise<MediaTask>{if(this.stopped)return Promise.reject(new Error('媒体任务服务正在关闭'));const work=this.applyTask(taskId,expectedRevision,confirmLegacyPolicy);this.adoptions.add(work);void work.finally(()=>this.adoptions.delete(work)).catch(()=>{});return work;}
-  private async applyTask(taskId:string,expectedRevision:number,confirmLegacyPolicy:boolean):Promise<MediaTask>{const task=await this.required(taskId);if(task.phase==='complete')return this.public(task);if(task.phase!=='ready'||this.applying.has(taskId))throw new Error('素材尚未就绪或正在采用');if(!Number.isSafeInteger(expectedRevision))throw new Error('采用素材需要当前工程版本');
-    this.applying.add(taskId);try{const project=await this.projects.inspect(task.projectId);if(project.revision!==expectedRevision)throw Object.assign(new Error('工程版本已变化，生成素材仍保留为待采用'),{code:'REVISION_CONFLICT'});if(task.shotId&&!project.shotIds.includes(task.shotId))throw new Error('目标镜头已删除，生成素材仍保留；可复制或重新关联镜头后采用');
+  apply(taskId:string,expectedRevision:number,confirmLegacyPolicy=false,shotId?:string):Promise<MediaTask>{
+    if(this.stopped)return Promise.reject(new Error('媒体任务服务正在关闭'));
+    const work=this.applyTask(taskId,expectedRevision,confirmLegacyPolicy,shotId);this.adoptions.add(work);
+    void work.finally(()=>this.adoptions.delete(work)).catch(()=>{});return work;
+  }
+  private async applyTask(taskId:string,expectedRevision:number,confirmLegacyPolicy:boolean,target?:string):Promise<MediaTask>{
+    const task=await this.required(taskId);
+    if(target!==undefined&&(typeof target!=='string'||!target.trim()))throw new Error('生成目标镜头不存在');
+    if(target!==undefined&&task.shotId!==undefined&&target!==task.shotId)throw new Error('已指定生成镜头，不能在采用时改投其他镜头');
+    const shotId=target??task.shotId;
+    if(task.phase==='complete'){
+      if(target!==undefined&&target!==(task.applied?.shotId??task.shotId))throw new Error('素材已采用，不能重复绑定到其他镜头');
+      return this.public(task);
+    }
+    if(task.phase!=='ready'||this.applying.has(taskId))throw new Error('素材尚未就绪或正在采用');
+    if(!Number.isSafeInteger(expectedRevision))throw new Error('采用素材需要当前工程版本');
+    this.applying.add(taskId);try{
+      const project=await this.projects.inspect(task.projectId);
+      if(project.revision!==expectedRevision)throw Object.assign(new Error('工程版本已变化，生成素材仍保留为待采用'),{code:'REVISION_CONFLICT'});
+      if(shotId&&!project.shotIds.includes(shotId))throw new Error('目标镜头已删除，生成素材仍保留；可复制或重新关联镜头后采用');
       if(this.projects.authorizeOperation&&!task.productionPolicyFingerprint){
         if(!confirmLegacyPolicy)throw Object.assign(new Error('旧候选缺少制作许可快照，请由用户在工作台明确确认采用范围；不会重新生成'),{code:'PRODUCTION_CONFIRMATION_REQUIRED'});
-        task.productionPolicyFingerprint=await this.projects.authorizeOperation(task.projectId,task.operation,task.shotId);await this.persist(task);
+        task.productionPolicyFingerprint=await this.projects.authorizeOperation(task.projectId,task.operation,shotId);await this.persist(task);
       }
-      await this.projects.authorizeOperation?.(task.projectId,task.operation,task.shotId,task.productionPolicyFingerprint);
+      await this.projects.authorizeOperation?.(task.projectId,task.operation,shotId,task.productionPolicyFingerprint);
       await this.prepare(taskId);
-      task.phase='applying';task.message='正在采用生成素材';await this.persist(task);task.applied=await this.projects.applyResult({projectId:task.projectId,shotId:task.shotId,expectedRevision,files:structuredClone(task.files),productionPolicyFingerprint:task.productionPolicyFingerprint,provenance:{taskId:task.id,connectionId:task.connection.id,model:task.model.model,operation:task.operation,prompt:task.prompt,inputHashes:task.inputHashes}});task.phase='complete';task.metrics??={};task.metrics.appliedAt=new Date().toISOString();task.message='素材已采用';delete task.error;await this.persist(task);return this.public(task);
+      task.phase='applying';task.message='正在采用生成素材';await this.persist(task);
+      const receipt=await this.projects.applyResult({projectId:task.projectId,shotId,expectedRevision,files:structuredClone(task.files),productionPolicyFingerprint:task.productionPolicyFingerprint,
+        provenance:{taskId:task.id,connectionId:task.connection.id,model:task.model.model,operation:task.operation,prompt:task.prompt,inputHashes:task.inputHashes}});
+      task.applied={...receipt,...(shotId?{shotId}:{})};
+      task.phase='complete';task.metrics??={};task.metrics.appliedAt=new Date().toISOString();task.message='素材已采用';delete task.error;await this.persist(task);return this.public(task);
     }catch(error){task.phase='ready';task.error=await this.redact(task,errorText(error));task.message='素材仍可采用，请处理工程冲突或检查错误';await this.persist(task);throw error;}finally{this.applying.delete(taskId);}
   }
   async dispose():Promise<void>{this.stopped=true;await this.submissions;for(const item of this.running.values())item.controller.abort(new Error('应用正在关闭'));await Promise.allSettled([...this.running.values()].map(item=>item.promise));await Promise.allSettled([...this.adoptions]);await this.journal;}

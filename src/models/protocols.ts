@@ -15,8 +15,8 @@ export interface ProtocolInfo {
 
 /** Official request shapes live in the adapters. This catalog is the management list. */
 export const PROTOCOL_CATALOG: readonly ProtocolInfo[] = [
-  {id:'chat-completions', kind:'text', label:'Chat Completions', vendor:'OpenAI 兼容', summary:'文本与视觉理解。沿用 OpenAI Chat Completions JSON / SSE。', baseUrl:'https://api.openai.com/v1', modelDiscovery:'openai'},
-  {id:'images', kind:'image', label:'OpenAI Images', vendor:'OpenAI 兼容', summary:'文生图与多图融合（gpt-image-1* 走 POST /images/edits）。POST /images/generations，返回 url 或 b64_json。', baseUrl:'https://api.openai.com/v1', modelDiscovery:'openai'},
+  {id:'chat-completions', kind:'text', label:'Chat Completions', vendor:'OpenAI 兼容', summary:'本页仅登记文本与视觉模型。实际创作和审查使用工作台选择的 DSH 模型。', baseUrl:'https://api.openai.com/v1', modelDiscovery:'openai'},
+  {id:'images', kind:'image', label:'OpenAI Images', vendor:'OpenAI 兼容', summary:'文生图使用 /images/generations，已适配的 GPT Image 型号支持用 /images/edits 编辑 1–3 张图。', baseUrl:'https://api.openai.com/v1', modelDiscovery:'openai'},
   {id:'gemini-image', kind:'image', label:'Gemini 图像', vendor:'Google', summary:'文生图与多图融合。POST /models/{model}:generateContent，responseModalities 含 IMAGE，支持 imageConfig。', baseUrl:'https://generativelanguage.googleapis.com/v1beta', modelDiscovery:'gemini'},
   {id:'volc-image', kind:'image', label:'火山方舟 Seedream', vendor:'火山引擎', summary:'文生图与多图融合。POST /images/generations，Base URL 含 /api/v3。', baseUrl:'https://ark.cn-beijing.volces.com/api/v3', modelDiscovery:'volc'},
   {id:'dashscope-image', kind:'image', label:'百炼万相 / 千问图像', vendor:'阿里云', summary:'文生图与多图融合。POST /services/aigc/multimodal-generation/generation，支持工作空间域名。', baseUrl:'https://dashscope.aliyuncs.com/api/v1', modelDiscovery:'dashscope'},
@@ -29,7 +29,7 @@ export const PROTOCOL_CATALOG: readonly ProtocolInfo[] = [
   {id:'gemini-video', kind:'video', label:'Gemini 视频（Veo / Omni）', vendor:'Google', summary:'Veo 使用 :predictLongRunning；Gemini Omni Flash 使用 /interactions（文生、图生、首尾帧）。', baseUrl:'https://generativelanguage.googleapis.com/v1beta', modelDiscovery:'gemini'},
   {id:'replicate-lipsync',kind:'video',label:'Replicate 口型同步',vendor:'Replicate',summary:'视频与配音口型同步。模型 ID 使用 sync/lipsync-2。',baseUrl:'https://api.replicate.com/v1'},
   {id:'speech', kind:'speech', label:'OpenAI Speech', vendor:'OpenAI 兼容', summary:'配音。POST /audio/speech。', baseUrl:'https://api.openai.com/v1', modelDiscovery:'openai'},
-  {id:'mimo-speech', kind:'speech', label:'小米 MiMo 语音', vendor:'小米', summary:'配音 / 音色设计 / 音色克隆。POST /chat/completions + audio。', baseUrl:'https://api.xiaomimimo.com/v1', modelDiscovery:'openai'},
+  {id:'mimo-speech', kind:'speech', label:'小米 MiMo 语音', vendor:'小米', summary:'配音与音色设计。POST /chat/completions + audio。模型中心不存储克隆样本。', baseUrl:'https://api.xiaomimimo.com/v1', modelDiscovery:'openai'},
 ];
 
 const byId = new Map(PROTOCOL_CATALOG.map(item => [item.id, item]));

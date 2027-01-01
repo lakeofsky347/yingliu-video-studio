@@ -8,7 +8,8 @@ import {spawn, type ChildProcess} from 'node:child_process';
 import {createHash, randomUUID} from 'node:crypto';
 import type {Asset, AudioClip, AudioMixSettings, EnvironmentSettings, TtsSettings, VideoProject, VideoClip} from '../shared/types.js';
 import {compileSpec} from '../core/index.js';
-import {getSpeechModelProfile,isMimoSpeechModel} from '../models/capabilities.js';
+import {getSpeechModelProfile} from '../models/capabilities.js';
+import {speechEndpoint,validateSpeechText,validateTtsSettings} from '../shared/tts-capability.js';
 import {ProjectStore, projectPath} from './store.js';
 import {findToolExecutable, isExecutableFile, type ToolEnvironmentOptions} from './tool-environment.js';
 
@@ -83,7 +84,8 @@ export function compileAudioPlan(project:VideoProject):AudioPlan {
     if(clip.role==='voice'&&!clip.loop&&selectedDuration>available+.000001)throw new Error('旁白超出'+(shot?'镜头':'成片')+'时长 '+(selectedDuration-available).toFixed(2)+' 秒，请延长画面或调整旁白裁剪');
     if(available<=0)throw new Error('旁白定位超出镜头时长，请调整位置或延长镜头');
     const duration=clip.loop?available:Math.min(selectedDuration,available);
-    plan.clips.push({...clip,path:asset.path,start,duration,trimEnd,speed:1});
+    // Only retained video tracks below may carry the routing marker.
+    plan.clips.push({...clip,path:asset.path,start,duration,trimEnd,speed:1,sourceVideoClipId:undefined});
   }
   for(const clip of project.videoClips??[]){
     if(clip.audio==='mute')continue;
@@ -163,27 +165,34 @@ export class AudioMixer {
   }
   private async render(destination:string,plan:AudioPlan,files:string[],settings:Partial<EnvironmentSettings>,signal?:AbortSignal):Promise<AudioMix>{
     await fs.mkdir(path.dirname(destination),{recursive:true});const temporary=destination+'.tmp-'+randomUUID()+'.wav';
-    const mix=plan.audioMix,voice=plan.clips.flatMap((clip,index)=>clip.role==='voice'?[index]:[]),music=plan.clips.flatMap((clip,index)=>clip.role==='music'?[index]:[]);
-    const duckStrength=mix?.duckingDb??8,duck=mix?.autoDucking&&duckStrength>0&&voice.length>0&&music.length>0;
+    const mix=plan.audioMix,duckStrength=mix?.duckingDb??8;
+    const voice:string[]=[],background:string[]=[],effects=new Set<string>();
+    const labels=plan.clips.map((clip,index)=>{
+      const label=`[clip${index}]`;
+      if(clip.role==='voice')voice.push(label);
+      else if(clip.role==='music'||(mix?.duckVideoAudio&&clip.sourceVideoClipId!==undefined))background.push(label);
+      else effects.add(label);
+      return label;
+    });
+    const duck=mix?.autoDucking&&duckStrength>0&&voice.length>0&&background.length>0;
     const effect={none:'',room:'aecho=0.8:0.75:28:0.18',hall:'aecho=0.8:0.85:65:0.25',phone:'highpass=f=380,lowpass=f=3200'}[mix?.voiceReverb??'none'];
     const padded=['apad=whole_dur='+plan.duration,'atrim=duration='+plan.duration];
     const filters=plan.clips.map((clip,index)=>{
       const parts=audioClipFilters(clip);
       if(clip.role==='voice'&&effect)parts.push(effect);
       parts.push('adelay='+Math.round(clip.start*48000)+'S:all=1');
-      if(duck&&(clip.role==='voice'||clip.role==='music'))parts.push(...padded);
-      return `[${index}:a]`+parts.join(',')+'[clip'+index+']';
+      if(duck&&!effects.has(labels[index]))parts.push(...padded);
+      return `[${index}:a]`+parts.join(',')+labels[index];
     });
     // amix can emit NOPTS once an earlier input ends. Rebuild timestamps from the
     // output sample count so the limiter and final padding retain the whole timeline.
     const mixClips=(labels:string[])=>labels.join('')+'amix=inputs='+labels.length+':duration=longest:dropout_transition=0:normalize=0,asetpts=N/SR/TB';
-    const label=(index:number)=>`[clip${index}]`;
-    let buses=plan.clips.map((_,index)=>label(index));
+    let buses=labels;
     if(duck){
-      filters.push(mixClips(voice.map(label))+',asplit=2[voice][sidechain]',mixClips(music.map(label))+'[music]');
+      filters.push(mixClips(voice)+',asplit=2[voice][sidechain]',mixClips(background)+'[background]');
       const ratio=Math.min(20,1+duckStrength*.8);
-      filters.push(`[music][sidechain]sidechaincompress=threshold=0.025:ratio=${ratio}:attack=35:release=380[ducked]`);
-      buses=['[voice]','[ducked]',...plan.clips.flatMap((clip,index)=>clip.role==='sfx'?[label(index)]:[])];
+      filters.push(`[background][sidechain]sidechaincompress=threshold=0.025:ratio=${ratio}:attack=35:release=380[ducked]`);
+      buses=['[voice]','[ducked]',...effects];
     }
     const master=[mixClips(buses)];
     if(mix?.targetLufs!==undefined)master.push(`loudnorm=I=${mix.targetLufs}:TP=-1.5:LRA=11`,'aresample=48000');
@@ -205,18 +214,16 @@ export class SpeechSynthesizer {
   constructor(private store:ProjectStore=new ProjectStore()){}
   async synthesize(root:string,input:SpeechInput,settings:TtsSettings,environment:Partial<EnvironmentSettings>={},signal?:AbortSignal):Promise<Asset>{
     aborted(signal);if(!settings.enabled)throw new Error('请先启用并配置配音提供方');
-    if(!input.text.trim())throw new Error('配音文本不能为空');
-    if(!Number.isFinite(settings.speed)||settings.speed<.25||settings.speed>4)throw new Error('配音速度须为 0.25–4');
+    try{
+      validateTtsSettings(settings,{localSpeechAvailable:process.platform==='darwin'&&existsSync('/usr/bin/say')});
+      validateSpeechText(input.text,settings);
+    }catch(error){throw Object.assign(error instanceof Error?error:new Error(String(error)),{submissionUncertain:false});}
     if(settings.endpoint==='local:say')return this.local(root,input,settings,environment,signal);
-    const endpoint=settings.endpoint.replace(/\/+$/,'');
-    if(!endpoint||!settings.model)throw new Error('请配置配音 endpoint、模型和音色');
-    const isMimo=settings.protocol==='mimo-speech'||isMimoSpeechModel(settings.model);
-    if(isMimo)return this.synthesizeMimo(root,input,settings,environment,signal);
-    if(!settings.voice)throw new Error('请配置配音 endpoint、模型和音色');
-    const url=new URL(endpoint.endsWith('/audio/speech')?endpoint:endpoint+'/audio/speech');
-    if(!['http:','https:'].includes(url.protocol))throw new Error('配音 endpoint 须为 HTTP 或 HTTPS');
+    const model=settings.model.trim();
+    const profile=getSpeechModelProfile(settings.protocol??'speech',model);
+    if(profile.kind!=='openai-speech')return this.synthesizeMimo(root,input,settings,profile,environment,signal);
+    const url=speechEndpoint(settings.endpoint,'openai-speech');
     const timeoutMs=settings.requestTimeoutMs??90000;
-    if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>900000)throw new Error('配音超时须为 1–900000 毫秒');
     const folder=await projectPath(root,'runtime/tts-http-'+randomUUID()),file=path.join(folder,'response.audio');
     const controller=new AbortController(),cancel=()=>controller.abort(signal?.reason??new Error('配音已取消'));this.controllers.add(controller);signal?.addEventListener('abort',cancel,{once:true});
     if(signal?.aborted)cancel();
@@ -225,7 +232,9 @@ export class SpeechSynthesizer {
     try{
       controller.signal.throwIfAborted();await fs.mkdir(folder,{recursive:true});
       const responseFormat=settings.responseFormat??'wav';
-      const body={model:settings.model,voice:settings.voice,input:input.text,speed:settings.speed,response_format:responseFormat,...(settings.instructions?.trim()?{instructions:settings.instructions.trim()}:{})};
+      const voice=settings.voice.trim();
+      const body={model,voice,
+        input:input.text,speed:settings.speed,response_format:responseFormat,...(settings.instructions?.trim()?{instructions:settings.instructions.trim()}:{})};
       response=await fetch(url,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json',...(settings.apiKey?{Authorization:'Bearer '+settings.apiKey}:{})},body:JSON.stringify(body),signal:controller.signal});
       if(!response.ok)throw new Error('配音请求失败：HTTP '+response.status);
       const limit=64*1024*1024,length=response.headers.get('content-length');
@@ -233,39 +242,25 @@ export class SpeechSynthesizer {
       if(!response.body)throw new Error('配音响应没有音频数据');let size=0;
       await pipeline(Readable.fromWeb(response.body as NodeReadableStream<Uint8Array>),new Transform({transform(chunk:Buffer,_encoding,callback){size+=chunk.byteLength;callback(size>limit?new Error('配音响应超过 64 MiB'):null,chunk);}}),createWriteStream(file,{flags:'wx',mode:0o600}),{signal:controller.signal});
       controller.signal.throwIfAborted();if(!size)throw new Error('配音响应没有音频数据');
-      return await this.store.importAudio(root,{path:file,mime:response.headers.get('content-type')?.split(';')[0]||(responseFormat==='mp3'?'audio/mpeg':'audio/wav'),name:input.name??'模型配音',description:input.description??input.text},environment,controller.signal);
+      const mimeTypes={wav:'audio/wav',mp3:'audio/mpeg',opus:'audio/ogg',aac:'audio/aac',flac:'audio/flac'};
+      const contentType=response.headers.get('content-type')?.split(';')[0];
+      return await this.store.importAudio(root,{path:file,mime:contentType?.startsWith('audio/')?contentType:mimeTypes[responseFormat],name:input.name??'模型配音',description:input.description??input.text},environment,controller.signal);
     }finally{
       clearTimeout(timer);controller.abort();this.controllers.delete(controller);signal?.removeEventListener('abort',cancel);
       if(response?.body&&!response.body.locked)await response.body.cancel().catch(()=>{});
       await fs.rm(folder,{recursive:true,force:true});
     }
   }
-  private async synthesizeMimo(root:string,input:SpeechInput,settings:TtsSettings,environment:Partial<EnvironmentSettings>,signal?:AbortSignal):Promise<Asset>{
-    const endpoint=settings.endpoint.replace(/\/+$/,'');
-    const url=new URL(endpoint.endsWith('/chat/completions')?endpoint:endpoint+'/chat/completions');
-    if(!['http:','https:'].includes(url.protocol))throw new Error('配音 endpoint 须为 HTTP 或 HTTPS');
+  private async synthesizeMimo(root:string,input:SpeechInput,settings:TtsSettings,profile:ReturnType<typeof getSpeechModelProfile>,environment:Partial<EnvironmentSettings>,signal?:AbortSignal):Promise<Asset>{
+    const url=speechEndpoint(settings.endpoint,'mimo');
     const timeoutMs=settings.requestTimeoutMs??90000;
-    if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>900000)throw new Error('配音超时须为 1–900000 毫秒');
-    const profile=getSpeechModelProfile('mimo-speech',settings.model);
-    const instructions=settings.instructions?.trim()||'';
     const voice=settings.voice.trim();
+    const instructions=settings.instructions?.trim()||(profile.kind==='mimo-voicedesign'?voice:'');
     const format=settings.responseFormat==='mp3'?'mp3':'wav';
     const messages:{role:'user'|'assistant';content:string}[]=[];
-    const audio:{format:'wav'|'mp3';voice?:string}={format};
-    if(profile.kind==='mimo-voicedesign'){
-      const description=instructions||voice;
-      if(!description)throw new Error('MiMo 音色设计模型需要填写音色/风格描述');
-      messages.push({role:'user',content:description},{role:'assistant',content:input.text});
-    }else if(profile.kind==='mimo-voiceclone'){
-      if(!/^data:audio\/(?:wav|mpeg|mp3);base64,[A-Za-z0-9+/]+={0,2}$/.test(voice))throw new Error('MiMo 音色克隆需要 WAV/MP3 Base64 Data URI 参考音频');
-      if(instructions)messages.push({role:'user',content:instructions});
-      messages.push({role:'assistant',content:input.text});
-      audio.voice=voice;
-    }else{
-      if(instructions)messages.push({role:'user',content:instructions});
-      messages.push({role:'assistant',content:input.text});
-      if(voice)audio.voice=voice;
-    }
+    if(instructions)messages.push({role:'user',content:instructions});
+    messages.push({role:'assistant',content:input.text});
+    const audio={format,...(profile.supportsVoice&&voice?{voice}:{})};
     const folder=await projectPath(root,'runtime/tts-mimo-'+randomUUID()),file=path.join(folder,'response.'+format);
     const controller=new AbortController(),cancel=()=>controller.abort(signal?.reason??new Error('配音已取消'));this.controllers.add(controller);signal?.addEventListener('abort',cancel,{once:true});
     if(signal?.aborted)cancel();
@@ -273,7 +268,7 @@ export class SpeechSynthesizer {
     let response:Response|undefined;
     try{
       controller.signal.throwIfAborted();await fs.mkdir(folder,{recursive:true});
-      response=await fetch(url,{method:'POST',redirect:'error',headers:{Accept:'application/json','Content-Type':'application/json',...(settings.apiKey?{Authorization:'Bearer '+settings.apiKey}:{})},body:JSON.stringify({model:settings.model,messages,audio}),signal:controller.signal});
+      response=await fetch(url,{method:'POST',redirect:'error',headers:{Accept:'application/json','Content-Type':'application/json',...(settings.apiKey?{Authorization:'Bearer '+settings.apiKey}:{})},body:JSON.stringify({model:settings.model.trim(),messages,audio,stream:false}),signal:controller.signal});
       if(!response.ok)throw new Error('配音请求失败：HTTP '+response.status);
       const limit=64*1024*1024,length=response.headers.get('content-length');
       if(length!==null&&Number(length)>limit)throw new Error('配音响应超过 64 MiB');

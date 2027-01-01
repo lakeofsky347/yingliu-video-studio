@@ -5,8 +5,9 @@ import { writeDurableFile } from '../shared/durable-file.ts';
 import { safeRelativeProjectPath } from '../core/project-paths.ts';
 import { defaultSceneSource, validateProject } from '../core/index.ts';
 import {assertProductionOperation,productionPolicyFingerprint,productionMode} from '../core/production-policy.ts';
-import {DIRECTOR_RULESET_VERSION,DIRECTOR_RULES,DIRECTOR_SHOT_LIMIT,REFERENCE_PURPOSES,directorShotContext,requiresNativeAudio,validateDirectorPlan,type TrustedReview,type QualityReport} from '../director/index.ts';
+import {DIRECTOR_RULESET_VERSION,DIRECTOR_RULES,DIRECTOR_SHOT_LIMIT,REFERENCE_PURPOSES,directorShotContext,validateDirectorPlan,type TrustedReview,type QualityReport} from '../director/index.ts';
 import {readDirectorDocument} from '../director/document.ts';
+import {workflowVideoInput} from './video-input.ts';
 import {makeDirectorPlan,compiledPlans,type ShotPlan} from './director-plan.ts';
 import {candidateQuality,candidateHash,decide,frameQuality} from './quality.ts';
 import { normalizeStoryboard, parseModelJson, parseSceneSource } from '../host/generator.ts';
@@ -281,7 +282,7 @@ export class WorkflowService {
       if(planned.length!==ids.size||new Set(planned.map(shot=>shot.shotId)).size!==ids.size||planned.some(shot=>!ids.has(shot.shotId)))throw new Error('导演计划必须保留本轮所有镜头 ID');record.directorPlan=makeDirectorPlan(value,project,planned,record.request);record.plan=record.request.visual==='code'?planned:compiledPlans(record.directorPlan);this.checkTaskBudget(record);step.status='complete';step.message='镜头计划已确认';await this.persist(record);
     }
   }
-  private async visual(record:StoredWorkflow,plan:ShotPlan,signal:AbortSignal){
+  private async visual(record:StoredWorkflow,plan:ShotPlan,signal:AbortSignal,mediaInput?:ReturnType<typeof workflowVideoInput>){
     const step=this.step(record,record.request.visual,plan.shotId);if(step.status==='complete')return;
     this.beginStep(step);step.message='正在生成镜头';await this.persist(record);
     try{
@@ -295,18 +296,16 @@ export class WorkflowService {
         let task:MediaTask;
         if(step.taskId){task=await this.media.get(step.taskId);if(!['ready','complete'].includes(task.phase))task=await this.media.retry(step.taskId);}
         else{
-          const latest=(await this.port.snapshot(record.projectId)).project!;
-          const shot=latest.shots.find(item=>item.id===plan.shotId);if(!shot)throw new Error('生成目标镜头已删除，已有产物会保留');
-          const direction=record.directorPlan!.shots.find(s=>s.shotId===plan.shotId)!;
-          const ids=(direction.references.length?direction.references.map(r=>r.assetId):record.request.imageAssetIds??[]).filter(id=>[...shot.assetIds,...shot.referenceIds].includes(id));
-          const referenceRoles=direction.references.length?ids.map(id=>{const purpose=direction.references.find(r=>r.assetId===id)!.purpose;return purpose==='identity'?'character':purpose==='world_layout'||purpose==='blocking'?'layout':purpose==='style'?'style':'reference';}):undefined;
+          const input=mediaInput;
+          if(!input)throw new Error('缺少镜头生成参数');
           await this.reserveCall(record);
-          task=await this.media.generate({clientRequestId:`${record.id}.${step.id}.${step.mediaAttempt??0}`,projectId:record.projectId,shotId:plan.shotId,expectedRevision:latest.revision,operation:record.request.visual==='image'?'text-to-image':ids.length?'image-to-video':'text-to-video',prompt:plan.prompt,...(record.request.visual==='video'?{imageAssetIds:ids,allowImageUpload:record.request.allowImageUpload,referenceRoles,requiresAudio:requiresNativeAudio(direction)}:{}),ownerSessionId:record.request.ownerSessionId});
+          task=await this.media.generate({clientRequestId:`${record.id}.${step.id}.${step.mediaAttempt??0}`,projectId:record.projectId,
+            shotId:plan.shotId,expectedRevision:record.startRevision,prompt:plan.prompt,...input});
           step.taskId=task.id;record.usage.generatedTasks++;await this.persist(record);
         }
         while(!['ready','complete','failed','cancelled','unknown'].includes(task.phase)){signal.throwIfAborted();await delay(signal);task=await this.media.get(task.id);if(task.observation==='paused'&&!['ready','complete','failed','cancelled','unknown'].includes(task.phase))throw new Error('媒体生成已停止等待，请继续该制作任务');}
         if(!['ready','complete'].includes(task.phase))throw new Error(task.error??task.message);
-        signal.throwIfAborted();const files=await this.media.prepare(task.id);const assets=await this.port.stageMedia(record.projectId,task,files,signal);if(!assets.length||assets.some(asset=>asset.kind!==record.request.visual))throw new Error('供应商产物类型与本轮画面模式不符，不能跨模式替代');record.assets![step.id]=assets;step.assetIds=assets.map(asset=>asset.id);
+        signal.throwIfAborted();const files=(await this.media.prepare(task.id)).filter(file=>file.role!=='last_frame');const assets=await this.port.stageMedia(record.projectId,task,files,signal);if(!assets.length||assets.some(asset=>asset.kind!==record.request.visual))throw new Error('供应商产物类型与本轮画面模式不符，不能跨模式替代');record.assets![step.id]=assets;step.assetIds=assets.map(asset=>asset.id);
       }
       signal.throwIfAborted();step.status='complete';step.message='候选画面已就绪';await this.persist(record);
     }catch(error){step.status=signal.aborted?'pending':'failed';step.message=message(error);await this.persist(record);throw error;}
@@ -350,7 +349,24 @@ export class WorkflowService {
       if(record.request.maxCost!==undefined){record.status='paused';record.message='供应商尚无可靠的预报价，无法保证费用上限；本次未调用模型。可改用任务数量上限新建制作。';await this.persist(record);return;}
       await this.assertPolicy(record);await this.plan(record,signal);this.checkTaskBudget(record);
       if(record.committedRevision===undefined){
-        const queue=record.plan!.flatMap(plan=>[()=>this.visual(record,plan,signal),...(record.request.narration?[()=>this.voice(record,plan,signal)]:[])]);let cursor=0,failed=false;
+        const inputs=new Map<string,ReturnType<typeof workflowVideoInput>>();
+        if(record.request.visual==='video'||record.request.visual==='image'){
+          const pending=record.plan!.filter(plan=>!record.steps.some(s=>s.kind===record.request.visual&&s.shotId===plan.shotId&&(s.taskId||s.status==='complete')));
+          if(pending.length){
+            const latest=(await this.port.snapshot(record.projectId)).project!;
+            if(latest.revision!==record.startRevision)throw Object.assign(new Error('工程在规划前发生变化，请从当前版本新建制作'),{code:'REVISION_CONFLICT'});
+            const model=record.request.visual==='video'?await this.port.videoModel?.():await this.port.imageModel?.();
+            for(const plan of pending){
+              const direction=record.directorPlan!.shots.find(s=>s.shotId===plan.shotId)!;
+              signal.throwIfAborted();
+              const input=record.request.visual==='video'?workflowVideoInput(latest,direction,record.request,model)
+                :{operation:'text-to-image' as const,...(model?{modelId:model.model.id,connectionId:model.connection.id}:{})};
+              if(model)await this.media.preflight({projectId:record.projectId,shotId:plan.shotId,expectedRevision:latest.revision,prompt:plan.prompt,...input});
+              inputs.set(plan.shotId,input);
+            }
+          }
+        }
+        const queue=record.plan!.flatMap(plan=>[()=>this.visual(record,plan,signal,inputs.get(plan.shotId)),...(record.request.narration?[()=>this.voice(record,plan,signal)]:[])]);let cursor=0,failed=false;
         const workers=Array.from({length:Math.min(2,queue.length)},async()=>{while(cursor<queue.length&&!failed){signal.throwIfAborted();const operation=queue[cursor++]!;try{await operation();}catch(error){failed=true;throw error;}}});
         const results=await Promise.allSettled(workers);const failure=results.find((result):result is PromiseRejectedResult=>result.status==='rejected');if(failure)throw failure.reason;
         signal.throwIfAborted();await this.updateUsage(record);await this.commit(record,record.adoptionRevision??record.startRevision,record.adoptionRevision!==undefined,signal);

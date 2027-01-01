@@ -15,7 +15,7 @@ import { Dialog } from './Dialog.tsx';
 import { projectSessions, type SessionDirectoryProps } from './session-directory.ts';
 import { ExportPanel } from './ExportPanel.tsx';
 import { PrevizPanel } from './PrevizPanel.tsx';
-import { MediaPanel } from './MediaPanel.tsx';
+import { MediaPanel, sceneEntry } from './MediaPanel.tsx';
 import { WorkflowPanel } from './WorkflowPanel.tsx';
 import { ModelCenter } from './ModelCenter.tsx';
 import { ProductionPolicySettings } from './ProductionPolicySettings.tsx';
@@ -128,6 +128,7 @@ function StudioContent({ controller, currentSessionId, onOpenSession, sessions =
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
   const snapshot = state.snapshot;
   const project = snapshot?.project || null;
+  const scenePanel = sceneEntry(project?.productionPolicy).panel;
   const task = snapshot?.task;
   const isHome = state.workspaceView === 'projects' || !project;
   useEffect(() => () => { cancelConfirmation?.(); toasts.clear(); }, [controller, project?.id, isHome, cancelConfirmation, toasts]);
@@ -414,6 +415,7 @@ function StudioContent({ controller, currentSessionId, onOpenSession, sessions =
   }
   async function generate(kind: 'storyboard' | 'scenes') {
     if (!project) return;
+    if (kind === 'scenes' && scenePanel === 'media') return openPanel('media');
     if (kind === 'storyboard' && project.shots.length && ((state.history?.entries.length || 0) > 1 || project.shots.some(shot => shot.assetIds.length || shot.referenceIds.length))) {
       if (!await confirmAction({ title: t('重新生成分镜？'), body: t('模型会用新的方案替换当前 {value0} 个镜头及其编排。之前的版本保留在「修改历史」中，可以随时恢复。', { value0: project.shots.length }), confirmLabel: t('重新生成'), tone: 'danger' })) return;
       const current = controller.getSnapshot();
@@ -423,7 +425,7 @@ function StudioContent({ controller, currentSessionId, onOpenSession, sessions =
   }
   function onStep(id: StageId) {
     if (id === 'storyboard') { if (stageMode === 'monitor') setStageMode('canvas'); requestAnimationFrame(() => canvasHandleRef.current?.fit()); }
-    else if (id === 'scenes') openPanel(project?.productionPolicy?.baseMode === 'model_video' ? 'media' : 'source');
+    else if (id === 'scenes') openPanel(scenePanel);
     else if (id === 'preview') { if (stageMode === 'canvas') setStageMode('monitor'); }
     else openPanel('exports');
   }
@@ -515,6 +517,7 @@ function StudioContent({ controller, currentSessionId, onOpenSession, sessions =
           task={task}
           busy={busy}
           graphOk={!!graphCheck?.ok}
+          scenePanel={scenePanel}
           canExport={!!graphCheck?.ok}
           onHome={() => void controller.showProjects()}
           onRename={title => commit({ ...project, title, revision: project.revision + 1, updatedAt: new Date().toISOString() })}
@@ -690,7 +693,7 @@ function StudioContent({ controller, currentSessionId, onOpenSession, sessions =
             >
               {panel === 'previz' ? <PrevizPanel key={project.id} project={project} selectedShot={selectedShot} controller={controller} environment={snapshot!.environment} busy={busy} assetUrl={assetUrl} onDirector={() => openPanel('workflow')} onEnvironment={() => openPanel('environment')} />
                 : panel === 'workflow' ? <WorkflowPanel key={project.id} controller={controller} project={project} selectedShot={selectedShot} plugin />
-                  : panel === 'media' ? <MediaPanel controller={controller} project={project} selectedShot={selectedShot} mediaOnly />
+                  : panel === 'media' ? <MediaPanel key={project.id} controller={controller} project={project} selectedShot={selectedShot} mediaOnly />
                     : panel === 'history' ? <HistoryPanel controller={controller} />
                       : panel === 'tasks' ? <TaskPanel controller={controller} />
                         : panel === 'exports' ? <ExportPanel project={project} controller={controller} />

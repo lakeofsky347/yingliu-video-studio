@@ -26,10 +26,11 @@ async function fixture(t:TestContext,shotCount=2){
   const directory=await mkdtemp(join(tmpdir(),'workflow-contract-'));let project=createProject('原始影片','','code_animation');project.shots=project.shots.slice(0,shotCount);project.shotOrder=project.shots.map(shot=>shot.id);project.shots.forEach(shot=>shot.durationFrames=12);project.target.fps={num:12,den:1};
   project.productionPolicy!.allowGeneratedImages=true;
   const original=copy(project),sources=new Map(project.shots.map(shot=>[shot.id,defaultSceneSource()]));
-  const calls={director:0,directorPrompts:[] as string[],scenePrompts:[] as string[],scene:new Map<string,number>(),voice:new Map<string,number>(),vision:[] as {prompt:string;images?:{bytes:Uint8Array;mime:string}[]}[],capture:[] as number[],candidates:[] as WorkflowCandidate[],commit:[] as {project:VideoProject;sources:Record<string,SceneSource>;label:string}[],generate:[] as (MediaRequest&{clientRequestId?:string})[],submissions:0,stage:[] as string[],ack:[] as string[]};
-  const hooks={directorResult:undefined as Record<string,unknown>|undefined,visionResult:undefined as string|undefined,stage:undefined as undefined|((task:MediaTask)=>Asset[]),scene:undefined as undefined|((shotId:string,signal:AbortSignal)=>Promise<void>),capture:undefined as undefined|((frame:number)=>void),vision:undefined as undefined|((signal:AbortSignal)=>Promise<void>),loseCommitReceipt:false,failCommit:0,failAck:0};
+  const calls={preflight:[] as MediaRequest[],director:0,directorPrompts:[] as string[],scenePrompts:[] as string[],scene:new Map<string,number>(),voice:new Map<string,number>(),vision:[] as {prompt:string;images?:{bytes:Uint8Array;mime:string}[]}[],capture:[] as number[],candidates:[] as WorkflowCandidate[],commit:[] as {project:VideoProject;sources:Record<string,SceneSource>;label:string}[],generate:[] as (MediaRequest&{clientRequestId?:string})[],submissions:0,stage:[] as string[],ack:[] as string[]};
+  const hooks={directorResult:undefined as Record<string,unknown>|undefined,visionResult:undefined as string|undefined,stage:undefined as undefined|((task:MediaTask)=>Asset[]),scene:undefined as undefined|((shotId:string,signal:AbortSignal)=>Promise<void>),capture:undefined as undefined|((frame:number)=>void),vision:undefined as undefined|((signal:AbortSignal)=>Promise<void>),loseCommitReceipt:false,failCommit:0,failAck:0,failPreflight:0};
   const tasks=new Map<string,MediaTask>(),requests=new Map<string,string>();
   const fakeMedia={
+    async preflight(request:MediaRequest){calls.preflight.push(copy(request));if(calls.preflight.length===hooks.failPreflight)throw new Error('invalid image parameters');},
     async generate(request:MediaRequest&{clientRequestId?:string}){
       calls.generate.push(copy(request));const prior=request.clientRequestId&&requests.get(request.clientRequestId);if(prior)return copy(tasks.get(prior)!);
       const id='media-'+(++calls.submissions),now=new Date().toISOString();const task:MediaTask={version:1,id,clientRequestId:request.clientRequestId??id,projectId:request.projectId,shotId:request.shotId,startRevision:request.expectedRevision,operation:request.operation,prompt:request.prompt,imageAssetIds:request.imageAssetIds??[],inputHashes:[],connection:{id:'fixture-connection',name:'Local fixture',protocol:'images',baseUrl:'http://127.0.0.1:1',auth:'none',credentialRef:'',enabled:true,revision:1,requestTimeoutMs:1000,concurrency:2},model:{id:'fixture-model',connectionId:'fixture-connection',model:'fixture',name:'Fixture',enabled:true,inputModalities:['text'],outputModalities:['image'],parameters:{}},parameters:{},phase:'ready',observation:'active',progress:1,message:'候选就绪',createdAt:now,updatedAt:now,files:[{path:'/fixture/'+id+'.png',mimeType:'image/png',name:id,bytes:1,sha256:'fixture',metadata:{}}]};
@@ -346,4 +347,33 @@ test('empty-project temporary shot IDs map story beats and scoped prompts to rea
 
 test('duplicate temporary shot IDs fail before empty-project initialization or scene generation',async t=>{
   const f=await fixture(t,0);f.hooks.directorResult={storyBeats:[{id:'b',function:'介绍',change:'变化',shotIds:['draft']}],shots:[{shotId:'draft',title:'一',prompt:'一',durationSeconds:1},{shotId:'draft',title:'二',prompt:'二',durationSeconds:1}]};const started=await f.service.run(f.request()),done=await settled(f.service,started.id);assert.equal(done.status,'failed');assert.match(done.error!,/唯一/);assert.equal(f.calls.commit.length,0);assert.equal(f.calls.scene.size,0);
+});
+
+test('the last image failing preflight prevents all submissions',async t=>{
+  const f=await fixture(t,2);f.hooks.failPreflight=2;
+  f.port.imageModel=async()=>({
+    connection:{id:'images',name:'images',protocol:'images',baseUrl:'https://fixture.invalid/v1',auth:'none',credentialRef:'none',enabled:true,revision:1,requestTimeoutMs:5000,concurrency:1},
+    model:{id:'image-model',connectionId:'images',name:'Image',model:'gpt-image-2',enabled:true,inputModalities:['text','image'],outputModalities:['image'],parameters:{}},
+  });
+  const result=await settled(f.service,(await f.service.run(f.request({visual:'image'}))).id);
+  assert.equal(result.status,'failed');assert.equal(f.calls.generate.length,0);
+  assert.deepEqual(f.calls.preflight.map(call=>call.modelId),['image-model','image-model']);
+});
+
+test('HappyWan checks every pending shot before submitting any video and honors project settings',async t=>{
+  const f=await fixture(t,2);useVideo(f,16);
+  f.port.videoModel=async()=>({
+    connection:{id:'hw',name:'happywan',protocol:'dashscope-video',baseUrl:'https://ws.cn-beijing.maas.aliyuncs.com/api/v1',auth:'none',credentialRef:'none',enabled:true,revision:1,requestTimeoutMs:5000,concurrency:1},
+    model:{id:'hw-model',connectionId:'hw',name:'HappyWan',model:'happywan',enabled:true,inputModalities:['text','image'],outputModalities:['video'],parameters:{maxDurationSeconds:45}},
+  });
+  Object.assign(f.project.target,{width:1920,height:1080,fps:{num:24,den:1}});
+  f.project.shots[0]!.durationFrames=360;f.project.shots[1]!.durationFrames=84;
+  const make=async()=>settled(f.service,(await f.service.run(f.request({visual:'video',audioStrategy:'silent'}))).id);
+  const invalid=await make();assert.equal(invalid.status,'failed');assert.match(invalid.error!,/整秒/);
+  assert.equal(f.calls.generate.length,0);assert.equal(f.calls.preflight.length,1);
+  f.project.shots[1]!.durationFrames=96;
+  const valid=await make();assert.equal(valid.status,'awaiting-apply',valid.error);
+  assert.equal(f.calls.preflight.length,3);assert.equal(f.calls.generate.length,2);
+  assert.deepEqual(f.calls.generate.map(g=>g.parameters),[15,4].map(durationSeconds=>({durationSeconds,aspectRatio:'16:9',resolution:'1080P',generateAudio:false})));
+  assert.deepEqual(f.calls.generate.map(g=>g.modelId),['hw-model','hw-model']);
 });

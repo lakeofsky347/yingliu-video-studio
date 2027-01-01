@@ -124,19 +124,57 @@ test('HappyWan resolution and generateAudio pass MediaTaskService parameter allo
     connection:{id:'hw',name:'happywan',protocol:'dashscope-video',baseUrl:'https://ws.cn-beijing.maas.aliyuncs.com/api/v1',auth:'none',credentialRef:'none',enabled:true,revision:1,requestTimeoutMs:5000,concurrency:1},
     model:{id:'hw-model',connectionId:'hw',name:'HappyWan',model:'happywan',enabled:true,inputModalities:['text','image'],outputModalities:['video'],parameters:{maxDurationSeconds:45}},
   };
-  let body:Record<string,any>|undefined;
+  let tails=0,body:Record<string,any>|undefined;
   const service=new MediaTaskService(directory,
     {resolve:async()=>structuredClone(resolved),credential:async()=>undefined},
-    {inspect:async()=>({revision:1,shotIds:['shot']}),readImage:async()=>({bytes:pngFixture,mime:'image/png'}),validateArtifact:async()=>({hasAudio:true}),applyResult:async()=>({assetIds:['a'],revision:2})},
+    {inspect:async()=>({revision:1,shotIds:['shot']}),readImage:async()=>({bytes:pngFixture,mime:'image/png'}),validateArtifact:async(_,mime)=>({hasAudio:mime.startsWith('video/')}),applyResult:async()=>({assetIds:['a'],revision:2})},
     {fetch:async(url,init)=>{
       if(init?.method==='POST'){body=JSON.parse(String(init.body));return Response.json({output:{task_id:'t1',task_status:'PENDING'}});}
-      if(String(url).includes('/tasks/t1'))return Response.json({output:{task_id:'t1',task_status:'SUCCEEDED',video_url:'https://cdn.invalid/v.mp4'}});
+      if(String(url).includes('/tasks/t1'))return Response.json({output:{task_id:'t1',task_status:'SUCCEEDED',video_url:'https://cdn.invalid/v.mp4',last_frame_url:'https://cdn.invalid/frame.png'},usage:{output_video_duration:20}});
+      if(String(url).endsWith('/frame.png'))return ++tails===1?new Response(Uint8Array.from(pngFixture),{headers:{'Content-Type':'image/png'}}):new Response(null,{status:404});
       return new Response(Buffer.concat([Buffer.from([0,0,0,24]),Buffer.from('ftypmp42'),Buffer.alloc(24)]),{headers:{'Content-Type':'video/mp4'}});
     },pollIntervalMs:1},
   );
   t.after(async()=>{await service.dispose();await rm(directory,{recursive:true,force:true});});
-  const task=await service.generate({projectId:'project',shotId:'shot',expectedRevision:1,operation:'text-to-video',prompt:'海面',requiresAudio:true,parameters:{durationSeconds:20,aspectRatio:'16:9',resolution:'1080P',generateAudio:true,promptExtend:true,watermark:false}});
+  const base:MediaRequest={projectId:'project',shotId:'shot',expectedRevision:1,operation:'text-to-video',prompt:'海面',requiresAudio:true};
+  const references:MediaRequest={...base,operation:'image-to-video',imageAssetIds:['b','a'],referenceRoles:['reference','reference'],allowImageUpload:true,parameters:{durationSeconds:-1}};
+  assert.equal((await service.preflight({...references,prompt:'🌿'.repeat(25000)})).imageCount,2);
+  await assert.rejects(service.preflight({...references,prompt:'🌿'.repeat(25001)}),/字符数/);
+  await assert.rejects(service.preflight({...references,referenceRoles:['reference','last_frame']}));
+  assert.equal(tails,0);assert.equal((await service.list()).length,0);
+  const task=await service.generate({...base,parameters:{durationSeconds:20,aspectRatio:'16:9',resolution:'1080P',generateAudio:true,watermark:false,returnLastFrame:true}});
   const done=await paused(service,task.id);
   assert.equal(done.phase,'ready',done.error);
-  assert.deepEqual(body?.parameters,{duration:20,ratio:'16:9',resolution:'1080P',prompt_extend:true,watermark:false,audio:true});
+  assert.deepEqual(body?.parameters,{duration:20,ratio:'16:9',resolution:'1080P',reference_task_type:'auto',watermark:false,audio:true,return_last_frame:true});
+  assert.deepEqual(done.files.map(file=>file.role),[undefined,'last_frame']);
+  assert.equal(done.files[1]?.metadata.hasAudio,false);assert.equal(done.usage?.output_video_duration,20);
+  assert.equal(tails,1);
+  const plain=await paused(service,(await service.generate(references)).id);
+  assert.equal(plain.phase,'ready',plain.error);assert.equal(plain.files.length,1);assert.equal(tails,1);
+  const missing=await paused(service,(await service.generate({...base,parameters:{returnLastFrame:true}})).id);
+  assert.equal(tails,2);assert.equal(missing.phase,'ready',missing.error);assert.equal(missing.files.length,1);
+  assert.match(missing.message,/未取得尾帧/);
+});
+
+test('preflight is local and unbound adoption selects exactly one validated destination across restarts',async t=>{
+  const f=await fixture(t);const input={...f.input,shotId:undefined};
+  const authorized:(string|undefined)[]=[];let applied=0;
+  f.project.authorizeOperation=async(_id,_op,shotId)=>{authorized.push(shotId);return 'policy';};
+  f.project.applyResult=async req=>{applied++;assert.equal(req.shotId,'shot');return {assetIds:['video'],revision:2};};
+  assert.equal((await f.service.preflight(input)).ok,true);assert.equal(f.posts,0);assert.deepEqual(await f.service.list(),[]);
+  const task=await f.service.generate(input);await paused(f.service,task.id);
+  await assert.rejects(f.service.apply(task.id,0,false,'shot'),/版本/);
+  await assert.rejects(f.service.apply(task.id,1,false,'gone'),/删除/);
+  assert.equal((await f.service.get(task.id)).phase,'ready');assert.equal(applied,0);
+  const result=await f.service.apply(task.id,1,false,'shot');
+  assert.equal(result.shotId,undefined);assert.equal(result.applied?.shotId,'shot');assert.equal(authorized.at(-1),'shot');
+  await f.reopen();await f.service.apply(task.id,2,false,'shot');
+  await assert.rejects(f.service.apply(task.id,2,false,'other'),/重复绑定/);
+  assert.equal(applied,1);assert.equal(f.posts,1);
+});
+
+test('a preassigned target cannot be redirected during adoption',async t=>{
+  const f=await fixture(t);const task=await f.service.generate(f.input);await paused(f.service,task.id);
+  await assert.rejects(f.service.apply(task.id,1,false,'other'),/不能在采用时/);
+  assert.equal((await f.service.get(task.id)).phase,'ready');
 });

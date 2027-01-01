@@ -14,9 +14,9 @@ export function mediaUploadDestination({connection,model}:ResolvedModel){
 export type RemoteStatus='queued'|'running'|'succeeded'|'failed'|'cancelled';
 export type MediaPhase='pending'|'submitting'|'queued'|'running'|'downloading'|'validating'|'ready'|'applying'|'complete'|'failed'|'cancelled'|'unknown';
 export interface MediaUsage { inputTokens?:number;outputTokens?:number;cost?:number;currency?:string;[key:string]:unknown }
-export interface MediaArtifact {url?:string;base64?:string;mimeType:string;name?:string;sameOriginAuth?:boolean}
+export interface MediaArtifact {role?:'last_frame';url?:string;base64?:string;mimeType:string;name?:string;sameOriginAuth?:boolean}
 export interface RemoteJob {jobId:string;status:RemoteStatus;progress?:number;artifacts?:MediaArtifact[];error?:string;usage?:MediaUsage}
-export interface GeneratedFile {path:string;mimeType:string;name:string;bytes:number;sha256:string;metadata:Record<string,unknown>}
+export interface GeneratedFile {role?:'last_frame';path:string;mimeType:string;name:string;bytes:number;sha256:string;metadata:Record<string,unknown>}
 export interface MediaRequest {
   projectId:string;shotId?:string;expectedRevision:number;operation:MediaOperation;prompt:string;
   /** Stable workflow step request ID; repeated requests return the original task. */
@@ -32,7 +32,7 @@ export interface MediaTask {
   connection:ProviderConnection;model:ModelDefinition;parameters:Record<string,string|number|boolean>;
   ownerSessionId?:string;phase:MediaPhase;observation:'active'|'paused';remoteStatus?:RemoteStatus;remoteJobId?:string;
   progress:number;message:string;error?:string;createdAt:string;updatedAt:string;
-  artifacts?:MediaArtifact[];files:GeneratedFile[];usage?:MediaUsage;applied?:{assetIds:string[];revision:number};
+  artifacts?:MediaArtifact[];files:GeneratedFile[];usage?:MediaUsage;applied?:{assetIds:string[];revision:number;shotId?:string};
   cancelRequested?:boolean;resumeOnStart?:boolean;
   /** Captured by the host, never supplied by the model/client. */
   productionPolicyFingerprint?:string;referenceRoles?:string[];requiresAudio?:boolean;

@@ -11,6 +11,11 @@ import { VideoClipEditor } from './MediaPanel.tsx';
 import { SegmentedControl } from './SegmentedControl.tsx';
 
 const FOLD_KEY='vs-property-folds';
+export function assetBindingState(shot:Pick<Shot,'assetIds'|'referenceIds'>,item:Pick<Asset,'id'|'provenance'>){
+  const used=shot.assetIds.includes(item.id),referenced=shot.referenceIds.includes(item.id);
+  const referenceOnly=item.provenance?.usage==='reference_only';
+  return {used,referenced,referenceOnly,disableUse:referenceOnly&&!used};
+}
 function readFolds():Record<string,boolean>{try{return JSON.parse(globalThis.localStorage?.getItem(FOLD_KEY)||'{}')||{};}catch{return {};}}
 /** Collapsible property group whose open state is remembered across shots and sessions. */
 function Fold({id,title,defaultOpen=false,children,badge}:{id:string;title:string;defaultOpen?:boolean;children:ReactNode;badge?:ReactNode}){
@@ -77,10 +82,11 @@ export function PropertiesPanel({project,controller,selectedShot,selectedAsset,a
         <VideoClipEditor controller={controller} project={project} shot={selectedShot} assetUrl={assetUrl}/>
         <section className="vs-bindings">
           <h3>{t("素材关联")}</h3>
-          {bindable.map(item=>{const used=selectedShot.assetIds.includes(item.id),referenced=selectedShot.referenceIds.includes(item.id);return <div key={item.id} className={used||referenced?'is-linked':''}>
-            <span className={`vs-binding-icon is-${item.kind}`}><Icon name={item.kind==='image'?'image':'text'}/></span><span className="vs-binding-name" title={item.name}>{item.name}</span>
+          {bindable.map(item=>{const {used,referenced,referenceOnly,disableUse}=assetBindingState(selectedShot,item);return <div key={item.id} className={used||referenced?'is-linked':''}>
+            <span className={`vs-binding-icon is-${item.kind}`}><Icon name={item.kind==='image'?'image':'text'}/></span>
+            <span className="vs-binding-name" title={item.name}>{item.name}{referenceOnly&&<><br/><small>{t("仅供参考")}</small></>}</span>
             <div className="vs-segmented is-compact">
-              <button type="button" aria-pressed={used} className={used?'is-active':''} onClick={()=>commit((used?unbindAsset:bindAsset)(project,selectedShot.id,item.id,'asset'))}>{t("使用")}</button>
+              <button type="button" aria-pressed={used} disabled={disableUse} className={used?'is-active':''} onClick={()=>commit((used?unbindAsset:bindAsset)(project,selectedShot.id,item.id,'asset'))}>{referenceOnly&&used?t("解除关联"):t("使用")}</button>
               <button type="button" aria-pressed={referenced} className={referenced?'is-active is-reference':''} onClick={()=>commit((referenced?unbindAsset:bindAsset)(project,selectedShot.id,item.id,'reference'))}>{t("参考")}</button>
             </div>
           </div>;})}
@@ -99,7 +105,10 @@ export function PropertiesPanel({project,controller,selectedShot,selectedAsset,a
           {selectedAsset.kind==='audio'&&<><audio className="vs-property-audio" controls src={assetUrl(selectedAsset)}/><Button icon="music" size="sm" onClick={()=>onOpenPanel('audio')}>{t("安排声音片段")}</Button></>}
           {selectedAsset.kind==='text'&&<Field label={t("文字内容")}><textarea rows={8} value={selectedAsset.text||''} onChange={e=>asset({text:e.target.value})}/></Field>}
         </section>
-        <div className="vs-legend-box"><p><i className="is-asset"/>{t("使用素材：会进入镜头画面。")}</p><p><i className="is-reference"/>{t("仅供参考：指导模型理解构图与风格。")}</p></div>
+        <div className="vs-legend-box">
+          {selectedAsset.provenance?.usage!=='reference_only'&&<p><i className="is-asset"/>{t("使用素材：会进入镜头画面。")}</p>}
+          <p><i className="is-reference"/>{t("仅供参考：指导模型理解构图与风格。")}</p>
+        </div>
         <div className="vs-property-actions"><span/><Button variant="danger" icon="delete" size="sm" onClick={()=>onDeleteAsset(selectedAsset)}>{t("删除资产")}</Button></div>
       </>:<>
         <section className="vs-prop-group">

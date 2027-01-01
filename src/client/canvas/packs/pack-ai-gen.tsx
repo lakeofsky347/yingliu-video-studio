@@ -8,6 +8,8 @@ import { protocolKind } from '../../../models/protocols.ts';
 import { CANVAS_NODE_TYPES } from '../../../shared/canvas-types.ts';
 import type { CanvasEdgeRecord, CanvasNodePlugin, CanvasPluginPack, CanvasRuntimeContext } from '../../../shared/canvas-plugin-sdk.ts';
 import { t } from '../../i18n.ts';
+import {useMediaCatalog} from '../../media-catalog.ts';
+import {generationDefaults,videoChoices} from '../../../models/media-options.ts';
 import { Icon } from '../../icons.tsx';
 import { canvasMediaRequest, findCanvasMediaTask, canStartCanvasMediaRound, canResumeCanvasMediaTask, sameCanvasMediaInput, type CanvasMediaInput, type CanvasMediaRequest } from './media-request.ts';
 
@@ -57,18 +59,7 @@ function collectIncomingAssetIds(ctx: CanvasRuntimeContext, incomingEdges: Canva
   return ids;
 }
 
-function useMediaCatalog(ctx: CanvasRuntimeContext) {
-  const [catalog, setCatalog] = useState<RegistrySnapshot>({ version: 1, connections: [], models: [], roles: [] });
-  useEffect(() => {
-    let active = true;
-    setCatalog({ version: 1, connections: [], models: [], roles: [] });
-    ctx.apiCall<RegistrySnapshot>('models.list')
-      .then(value => { if (active && value) setCatalog(value); })
-      .catch(() => { /* keep empty catalog until configured */ });
-    return () => { active = false; };
-  }, [ctx.project.id]);
-  return catalog;
-}
+
 
 function useCanvasMediaReceipt(ctx: CanvasRuntimeContext, request: CanvasMediaRequest | undefined) {
   const [receipt, setReceipt] = useState<{ requestId: string; task?: MediaTask; checked: boolean; error?: string }>();
@@ -142,13 +133,41 @@ const promptPlugin: CanvasNodePlugin = {
   },
 };
 
+type MediaGenKind = 'image' | 'video' | 'lip-sync';
+
+function videoReferenceHint() {
+  return t('在“模型与素材生成”中选择“参考图片生成视频”，再选择支持单尾帧或有序多图的模型。');
+}
+
+/** Opening the media panel never submits a request or applies a candidate. */
+export function canvasMediaPanelAction(kind: MediaGenKind, { reserved, phase, firstId, lastId }: {
+  reserved: boolean; phase?: MediaTask['phase']; firstId?: string; lastId?: string;
+}) {
+  const review = phase === 'ready';
+  if (!review && (reserved || kind !== 'video')) return undefined;
+  const lastOnly = !review && !!lastId && !firstId;
+  const hint = review
+    ? t('在“模型与素材生成”的“生成任务”中查看候选并采用，无需重新生成。')
+    : videoReferenceHint();
+  return {
+    label: review ? t('查看并采用') : t('单尾帧或有序多图'),
+    hint,
+    primary: review || lastOnly,
+    showRun: !lastOnly,
+    open(ctx: Pick<CanvasRuntimeContext, 'openPanel' | 'notify'>) {
+      ctx.openPanel('media');
+      ctx.notify(hint, 'info');
+    },
+  };
+}
+
 function MediaGenNodeCard({
   kind,
   node,
   ctx,
   incomingEdges,
-}: Parameters<CanvasNodePlugin['renderCard']>[0] & { kind: 'image' | 'video' | 'lip-sync' }) {
-  const catalog = useMediaCatalog(ctx);
+}: Parameters<CanvasNodePlugin['renderCard']>[0] & { kind: MediaGenKind }) {
+  const {catalog,error:catalogError} = useMediaCatalog(ctx.project.id,()=>ctx.apiCall<RegistrySnapshot>('models.list'));
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const submitting = useRef(false);
@@ -158,6 +177,7 @@ function MediaGenNodeCard({
   const canStart = !reservation || !!receipt?.checked && (!task || canStartCanvasMediaRound(task) || canResumeCanvasMediaTask(task));
   const firstId = collectIncomingAssetIds(ctx, incomingEdges, 'image', 'first-frame')[0];
   const lastId = collectIncomingAssetIds(ctx, incomingEdges, 'image', 'last-frame')[0];
+  const panelAction = canvasMediaPanelAction(kind, { reserved: !!reservation, phase: task?.phase, firstId, lastId });
   const imageIds = kind === 'video' ? [firstId, lastId].filter((id): id is string => !!id) : collectIncomingAssetIds(ctx, incomingEdges, 'image', 'ref-in');
   const videoIds = collectIncomingAssetIds(ctx, incomingEdges, 'video', 'video-in');
   const audioIds = collectIncomingAssetIds(ctx, incomingEdges, 'audio', 'audio-in');
@@ -170,7 +190,7 @@ function MediaGenNodeCard({
   const operation: MediaOperation = kind === 'lip-sync'
     ? 'lip-sync-video'
     : kind === 'image'
-      ? (imageIds.length >= 2 ? 'image-compose' : 'text-to-image')
+      ? (imageIds.length ? 'image-compose' : 'text-to-image')
       : (imageIds.length >= 2 ? 'first-last-frame-video' : imageIds.length === 1 ? 'image-to-video' : 'text-to-video');
 
   const models = useMemo(() => filterModels(catalog, operation), [catalog, operation]);
@@ -182,9 +202,9 @@ function MediaGenNodeCard({
   const selectedCapabilities = selectedModel && selectedConnection ? getMediaCapabilities({ connection: selectedConnection, model: selectedModel }) : null;
   const aspectRatio = typeof node.data.aspectRatio === 'string' ? node.data.aspectRatio : '';
   const resolution = typeof node.data.resolution === 'string' ? node.data.resolution : '';
-  const hideAspect = selectedCapabilities?.protocol === 'kling-video' && !/omni/i.test(selectedCapabilities.model) && hasImageInputs(operation);
-  const aspectOptions = hideAspect ? [] : (selectedCapabilities?.protocol === 'volc-video' && hasImageInputs(operation) && /seedance-2-[056]/i.test(selectedCapabilities.model) ? ['adaptive'] : selectedCapabilities?.aspectRatios ?? []);
-  const resolutionOptions = selectedCapabilities?.resolutions ?? [];
+  const {ratios:aspectOptions,resolutions:resolutionOptions,duration} = videoChoices(
+    selectedModel && selectedConnection ? {model:selectedModel,connection:selectedConnection} : undefined, operation, durationSeconds);
+  const hideAspect = !aspectOptions.length;
   const selectedOutput = resolveCanvasOutputAsset(ctx.project, node);
   const generatedAssets = ctx.project.assets.filter(asset => asset.kind === mediaOutput(operation) &&
     (asset.id === selectedOutput?.id || asset.generation?.taskId === task?.id && !!task?.applied?.assetIds.includes(asset.id)) &&
@@ -218,6 +238,11 @@ function MediaGenNodeCard({
       finally { submitting.current = false; setBusy(false); }
       return;
     }
+    if (kind === 'video' && lastId && !firstId) {
+      ctx.notify(videoReferenceHint(), 'warning');
+      ctx.openPanel('media');
+      return;
+    }
     if (!selectedModel || !selectedConnection) {
       ctx.notify(t('请先在模型中心配置支持该操作的模型'), 'warning');
       ctx.openPanel('media');
@@ -235,7 +260,7 @@ function MediaGenNodeCard({
       (kind === 'image' && edge.toPort === 'ref-in' || kind === 'video' && ['first-frame', 'last-frame'].includes(edge.toPort)) &&
       !collectIncomingAssetIds(ctx, [edge], 'image', edge.toPort).length,
     );
-    if (unresolvedReference || kind === 'image' && imageIds.length === 1 || kind === 'video' && lastId && !firstId || new Set(imageIds).size !== imageIds.length) {
+    if (unresolvedReference || new Set(imageIds).size !== imageIds.length) {
       ctx.notify(t('请选择参考图片'), 'warning');
       return;
     }
@@ -244,11 +269,11 @@ function MediaGenNodeCard({
       return;
     }
     const parameters: Record<string, string | number | boolean> = {
-      ...(kind === 'video' && durationSeconds !== undefined ? { durationSeconds } : {}),
+      ...(kind === 'video' && duration && durationSeconds !== undefined ? { durationSeconds } : {}),
       ...(selectedCapabilities?.parameters.includes('aspectRatio') && aspectRatio && !hideAspect ? { aspectRatio } : {}),
       ...(selectedCapabilities?.parameters.includes('resolution') && resolution ? { resolution } : {}),
     };
-    const effectiveParameters = Object.fromEntries(Object.entries({ ...selectedModel.parameters, ...parameters }).filter(([name]) => !['maxDurationSeconds', 'maxWidth', 'maxHeight', 'maxFps', 'supportsCancel'].includes(name))) as Record<string, string | number | boolean>;
+    const effectiveParameters = { ...generationDefaults(selectedModel), ...parameters };
     const referenceRoles = operation === 'first-last-frame-video' ? ['first_frame', 'last_frame'] : undefined;
     try {
       validateMediaRequest({ connection: selectedConnection, model: selectedModel }, { operation, parameters: effectiveParameters, imageAssetIds: imageIds, referenceRoles, ...(kind === 'lip-sync' ? { videoAssetId: videoIds[0], audioAssetId: audioIds[0] } : {}) });
@@ -339,25 +364,23 @@ function MediaGenNodeCard({
           aria-label={t('选择模型')}
           value={selectedModelId}
           disabled={ctx.locked || busy}
-          onChange={e => ctx.updateNodeData(node.id, { modelId: e.target.value })}
+          onChange={e => ctx.updateNodeData(node.id, { modelId: e.target.value, durationSeconds: null, resolution: null, aspectRatio: null })}
         >
           {!selectedModelId && <option value="">{t('未配置可用模型')}</option>}
           {models.map(m => <option key={m.id} value={m.id}>{m.name || m.id}</option>)}
         </select>
-        {kind === 'video' && (
-          <input
-            type="number"
-            min={1}
-            max={120}
-            step="any"
-            className="vs-ic-num-input"
-            aria-label={t('时长秒')}
-            value={durationSeconds ?? ''}
-            placeholder={String(selectedModel?.parameters.durationSeconds ?? '')}
-            disabled={ctx.locked || busy}
-            onChange={e => ctx.updateNodeData(node.id, { durationSeconds: e.target.value === '' ? null : Number(e.target.value) })}
-          />
-        )}
+        {kind === 'video' && duration && (duration.values ? (
+          <select aria-label={t('时长秒')} value={durationSeconds ?? ''} disabled={ctx.locked || busy}
+            onChange={e => ctx.updateNodeData(node.id, { durationSeconds: e.target.value === '' ? null : Number(e.target.value), resolution: null })}>
+            <option value="">{t('服务默认')}</option>
+            {duration.values.map(v => <option key={v} value={v}>{v}s</option>)}
+          </select>
+        ) : (
+          <input type="number" min={duration.min} max={duration.max} step={duration.integer ? 1 : 'any'}
+            className="vs-ic-num-input" aria-label={t('时长秒')} value={durationSeconds ?? ''}
+            placeholder={String(selectedModel?.parameters.durationSeconds ?? '')} disabled={ctx.locked || busy}
+            onChange={e => ctx.updateNodeData(node.id, { durationSeconds: e.target.value === '' ? null : Number(e.target.value), resolution: null })} />
+        ))}
       </div>
       <select aria-label={t('关联镜头')} value={targetShotId} disabled={ctx.locked || busy} onChange={e => ctx.updateNodeData(node.id, { shotId: e.target.value })}>
         <option value="">{t('加入素材库')}</option>
@@ -394,12 +417,22 @@ function MediaGenNodeCard({
       </select>}
       {reservation && <input aria-label={task ? t('任务 ID') : t('请求 ID')} title={task ? t('任务 ID') : t('请求 ID')} readOnly value={task?.id ?? reservation.requestId} onFocus={event => event.target.select()} />}
       <div className="vs-ic-card-actions">
-        <span className="vs-ic-status-text" title={receipt?.error || task?.error || status}>{receipt?.error || task?.message || status || (reservation && (receipt?.checked ? t('尚未查到任务回执，可重试原请求') : t('正在查询任务回执'))) || t('引用: {count}', { count: kind === 'lip-sync' ? videoIds.length + audioIds.length : imageIds.length })}</span>
-        {reservation && <button type="button" className="vs-ic-pill-btn" onClick={() => ctx.openPanel('media')}>{t('生成任务')}</button>}
+        <span className="vs-ic-status-text" title={receipt?.error || task?.error || catalogError || status}>{receipt?.error || task?.message || catalogError || status || (reservation && (receipt?.checked ? t('尚未查到任务回执，可重试原请求') : t('正在查询任务回执'))) || t('引用: {count}', { count: kind === 'lip-sync' ? videoIds.length + audioIds.length : imageIds.length })}</span>
+        {panelAction ? (
+          <button
+            type="button"
+            className={panelAction.primary ? 'vs-ic-action-primary' : 'vs-ic-pill-btn'}
+            style={{ whiteSpace: 'normal' }}
+            title={panelAction.hint}
+            onClick={() => panelAction.open(ctx)}
+          >
+            {panelAction.label} <Icon name="external" size={12} />
+          </button>
+        ) : reservation && <button type="button" className="vs-ic-pill-btn" onClick={() => ctx.openPanel('media')}>{t('生成任务')}</button>}
         {reservation && receipt?.checked && !task && <button type="button" className="vs-ic-pill-btn" disabled={ctx.locked || busy} onClick={() => void discardRequest()}>{t('放弃请求')}</button>}
-        <button type="button" className="vs-ic-action-primary" disabled={ctx.locked || busy || !canStart} onClick={() => void run()}>
+        {(!panelAction || panelAction.showRun) && <button type="button" className={panelAction?.primary ? 'vs-ic-pill-btn' : 'vs-ic-action-primary'} disabled={ctx.locked || busy || !canStart} onClick={() => void run()}>
           <Icon name="spark" size={12} /> {busy ? t('提交中') : task ? (canResumeCanvasMediaTask(task) ? t('恢复查询') : canStartCanvasMediaRound(task) ? t('新一轮生成') : t('任务进行中')) : reservation ? t('重试原请求') : t('生成')}
-        </button>
+        </button>}
       </div>
     </div>
   );

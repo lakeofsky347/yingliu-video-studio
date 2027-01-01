@@ -2507,6 +2507,7 @@
 .vs-media-advanced textarea { font-family: var(--vs-mono); max-height: 180px; }
 .vs-media-task-list { min-width: 0; }
 .vs-media-task { overflow-wrap: anywhere; }
+.vs-media-task progress { display: block; width: 100%; height: 6px; margin: 6px 0; accent-color: var(--vs-accent); }
 .vs-media-task-title { display: flex; gap: 10px; justify-content: space-between; font-size: var(--vs-fs-md); }
 .vs-media-task-title strong { font-weight: 500; }
 .vs-media-task p { margin: 5px 0; font-size: var(--vs-fs-sm); white-space: pre-wrap; color: var(--vs-text-2); }

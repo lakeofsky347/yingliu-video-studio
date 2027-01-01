@@ -217,10 +217,10 @@ test('OpenAI Images enforces model-specific parameters, sizes, and b64_json MIME
   assert.throws(()=>validateMediaRequest(d2,{operation:'text-to-image',parameters:{style:'natural'}}),safelyRejected);
 });
 
-test('Gemini image supports GA compose models, rejects lite compose and Imagen, and skips thought parts',async()=>{
+test('Gemini image supports GA compose models, rejects Imagen, and skips thought parts',async()=>{
   for(const model of ['gemini-nano-banana-3','gemini-3-pro-image'])
     assert.ok(getMediaCapabilities(resolved('gemini-image',model)).operations.includes('image-compose'));
-  assert.deepEqual(getMediaCapabilities(resolved('gemini-image','gemini-3.1-flash-lite-image')).operations,['text-to-image']);
+  assert.ok(getMediaCapabilities(resolved('gemini-image','gemini-3.1-flash-lite-image')).operations.includes('image-compose'));
   const imagen=resolved('gemini-image','imagen-4.0-generate-001'),ih=harness(imagen);
   await assert.rejects(submitGeneration(ih.context,request(imagen,{operation:'text-to-image'})),safelyRejected);
   assert.equal(ih.calls.length,0);
@@ -280,7 +280,7 @@ test('Seedance enforces model-specific operations, expired polling, and DELETE c
   assert.equal(getMediaCapabilities(resolved('volc-video','doubao-seedance-2-6-261215')).duration?.max,30);
   const s20=resolved('volc-video','doubao-seedance-2-0-260128');
   assert.ok(getMediaCapabilities(s20).operations.includes('first-last-frame-video'));
-  assert.throws(()=>validateMediaRequest(s20,{operation:'image-to-video',imageAssetIds:['one'],parameters:{aspectRatio:'16:9'}}),safelyRejected);
+  validateMediaRequest(s20,{operation:'image-to-video',imageAssetIds:['one'],parameters:{aspectRatio:'16:9'}});
   const expired=harness(s20,{id:'task-1',status:'expired'});
   const polled=await pollGeneration(expired.context,'volc-video','text-to-video','task-1','req');
   assert.equal(polled?.status,'failed');
@@ -325,7 +325,7 @@ test('MiniMax enforces model matrix, last_frame_image, base_resp checks, and /v1
   assert.throws(()=>validateMediaRequest(resolved('minimax-video','MiniMax-Hailuo-2.3-Fast'),{operation:'text-to-video'}),safelyRejected);
   assert.throws(()=>validateMediaRequest(resolved('minimax-video','MiniMax-Hailuo-2.3'),{operation:'first-last-frame-video',imageAssetIds:['a','b']}),safelyRejected);
   const s2v=resolved('minimax-video','S2V-01'),sh=harness(s2v,{task_id:'s1',base_resp:{status_code:0}});
-  await submitGeneration(sh.context,request(s2v,{operation:'image-to-video',inputs:[image],referenceRoles:['character'],parameters:{durationSeconds:6,resolution:'720P',promptOptimizer:true}}));
+  await submitGeneration(sh.context,request(s2v,{operation:'image-to-video',inputs:[image],referenceRoles:['character'],parameters:{promptOptimizer:true}}));
   assert.deepEqual(sh.body().subject_reference,[{type:'character',image:[image.dataUrl]}]);
   assert.equal(sh.body().prompt_optimizer,true);
   assert.throws(()=>validateMediaRequest(resolved('minimax-video','MiniMax-Hailuo-2.3'),{operation:'text-to-video',parameters:{durationSeconds:10,resolution:'1080P'}}),safelyRejected);
@@ -382,20 +382,96 @@ test('OpenAI Videos cancel refuses unsupported endpoint and Replicate propagates
   assert.equal(failed?.error,'Audio unreadable');
 });
 
-test('HappyWan maps media, 45s duration, ratio, resolution, audio, promptExtend and watermark',async()=>{
+test('HappyWan advertises documented controls and encodes ordered bookends',async()=>{
   const hw=resolved('dashscope-video','happywan'),h=harness(hw,{output:{task_id:'hw-1',task_status:'PENDING'}});
   const cap=getMediaCapabilities(hw);
   assert.deepEqual(cap.operations,['text-to-video','image-to-video','first-last-frame-video']);
-  assert.equal(cap.duration?.max,45);
+  assert.deepEqual(cap.verification.sources,['https://help.aliyun.com/zh/model-studio/happywan-video-generation-api-reference']);
+  assert.deepEqual(cap.references,{max:3,roles:['first_frame','last_frame','reference'],defaultRole:'first_frame'});
+  assert.deepEqual(cap.parameters,['durationSeconds','aspectRatio','resolution','watermark','generateAudio','returnLastFrame']);
+  assert.deepEqual(cap.duration,{integer:true,min:2,max:45,auto:-1});
   assert.equal(cap.audio.output,'native');
   assert.equal(cap.audio.controllable,true);
   assert.throws(()=>validateMediaRequest(hw,{operation:'text-to-video',parameters:{resolution:'4K'}}),safelyRejected);
   assert.throws(()=>validateMediaRequest(hw,{operation:'text-to-video',requiresAudio:true,parameters:{generateAudio:false}}),safelyRejected);
   assert.ok(getMediaCapabilities(resolved('dashscope-video','happywan-prime')).resolutions?.includes('4K'));
-  await submitGeneration(h.context,request(hw,{operation:'first-last-frame-video',inputs:[image,{...image,dataUrl:'data:image/png;base64,ZGVm'}],referenceRoles:['first_frame','last_frame'],parameters:{durationSeconds:30,aspectRatio:'adaptive',resolution:'1080P',generateAudio:true,promptExtend:true,watermark:false,seed:42}}));
+  await submitGeneration(h.context,request(hw,{operation:'first-last-frame-video',inputs:[image,{...image,dataUrl:'data:image/png;base64,ZGVm'}],referenceRoles:['first_frame','last_frame'],parameters:{durationSeconds:45,aspectRatio:'adaptive',resolution:'1080P',generateAudio:true,returnLastFrame:true,watermark:false}}));
   assert.match(h.calls[0]!.url,/\/services\/aigc\/video-generation\/video-synthesis$/);
   assert.deepEqual(h.body().input.media,[{type:'first_frame',url:image.dataUrl},{type:'last_frame',url:'data:image/png;base64,ZGVm'}]);
-  assert.deepEqual(h.body().parameters,{duration:30,ratio:'adaptive',resolution:'1080P',seed:42,prompt_extend:true,watermark:false,audio:true});
+  assert.deepEqual(h.body().parameters,{reference_task_type:'auto',duration:45,ratio:'adaptive',resolution:'1080P',watermark:false,audio:true,return_last_frame:true});
+});
+
+test('HappyWan distinguishes default first frame, explicit last frame and ordered reference images',async()=>{
+  const hw=resolved('dashscope-video','happywan-prime-us');
+  const images=[image,{...image,dataUrl:'data:image/png;base64,ZGVm'},{...image,dataUrl:'data:image/png;base64,Z2hp'}];
+  for(const referenceRoles of [undefined,['first_frame'],['last_frame'],['reference'],['reference','reference'],['reference','reference','reference']]){
+    const h=harness(hw,{output:{task_id:'hw-2'}}),inputs=images.slice(0,referenceRoles?.length??1);
+    const role=referenceRoles?.[0]??'first_frame';
+    validateMediaRequest(hw,{operation:'image-to-video',imageAssetIds:inputs.map((_,i)=>String(i)),referenceRoles});
+    await submitGeneration(h.context,request(hw,{operation:'image-to-video',inputs,referenceRoles,parameters:{durationSeconds:-1,resolution:'4K',returnLastFrame:false}}));
+    assert.deepEqual(h.body().input.media,inputs.map(({dataUrl})=>({type:role==='reference'?'reference_image':role,url:dataUrl})));
+    assert.deepEqual(h.body().parameters,{reference_task_type:role==='reference'?'reference':'auto',duration:-1,resolution:'4K',return_last_frame:false});
+  }
+});
+
+test('HappyWan rejects mixed, implicit, incorrect or conflicting reference roles before HTTP',async()=>{
+  const hw=resolved('dashscope-video','happywan'),h=harness(hw);
+  for(const patch of [
+    {inputs:[image,image]},
+    {inputs:[image,image],referenceRoles:['reference']},
+    {inputs:[image,image],referenceRoles:['first_frame','last_frame']},
+    {inputs:[image,image],referenceRoles:['reference','last_frame']},
+    {inputs:[image,image],referenceRoles:['first_frame','reference']},
+    {inputs:[image,image],referenceRoles:['last_frame','last_frame']},
+    {inputs:[image,image,image,image],referenceRoles:Array(4).fill('reference')},
+    {inputs:[image],referenceRoles:['character']},
+    {inputs:[{...image,role:'reference'}]},
+    {inputs:[{...image,role:'first_frame'}],referenceRoles:['reference']},
+  ])await assert.rejects(submitGeneration(h.context,request(hw,{operation:'image-to-video',...patch})),safelyRejected);
+  await assert.rejects(submitGeneration(h.context,request(hw,{operation:'first-last-frame-video',inputs:[image,image],referenceRoles:['reference','reference']})),safelyRejected);
+  assert.equal(h.calls.length,0);
+});
+
+test('HappyWan smart duration respects configured limits and does not change other Wan models',async()=>{
+  const hw=resolved('dashscope-video','happywan-prime'),h=harness(hw,{output:{task_id:'hw-3'}});
+  const invalid:AdapterInput['parameters'][]=[{promptExtend:false},{negativePrompt:'blur'},{seed:0},{returnLastFrame:'true'},...[-2,0,1,2.5,46,'-1'].map(durationSeconds=>({durationSeconds}))];
+  for(const parameters of invalid)await assert.rejects(submitGeneration(h.context,request(hw,{parameters})),safelyRejected);
+  hw.model.parameters.maxDurationSeconds=30;
+  assert.equal(getMediaCapabilities(hw).duration?.auto,undefined);
+  for(const parameters of [{},{durationSeconds:-1},{durationSeconds:31}] as AdapterInput['parameters'][]){
+    await assert.rejects(submitGeneration(h.context,request(hw,{parameters})),safelyRejected);
+  }
+  assert.equal(h.calls.length,0);
+  validateMediaRequest(hw,{operation:'text-to-video',parameters:{durationSeconds:2}});
+  hw.model.parameters.maxDurationSeconds=45;
+  await submitGeneration(h.context,request(hw,{parameters:{durationSeconds:-1}}));
+  assert.deepEqual(h.body().input,{prompt:'纸船'});
+  assert.deepEqual(h.body().parameters,{reference_task_type:'auto',duration:-1});
+  const wan=resolved('dashscope-video','wan2.7-i2v'),w=harness(wan,{output:{task_id:'wan'}});
+  const input=request(wan,{operation:'image-to-video',inputs:[image]});
+  const unsupported:Partial<AdapterInput>[]=[{parameters:{durationSeconds:-1}},{parameters:{returnLastFrame:true}},{referenceRoles:['reference']},{referenceRoles:['last_frame']}];
+  for(const patch of unsupported)await assert.rejects(submitGeneration(w.context,{...input,...patch}),safelyRejected);
+  assert.equal(w.calls.length,0);
+  await submitGeneration(w.context,{...input,parameters:{promptExtend:true,seed:0,negativePrompt:'blur'}});
+  assert.equal(w.body().input.negative_prompt,'blur');
+  assert.deepEqual(w.body().parameters,{seed:0,prompt_extend:true});
+});
+
+test('DashScope poll preserves primary video, optional JPEG and safe usage fields only',async()=>{
+  const hw=resolved('dashscope-video','happywan');
+  const output={task_id:'hw',task_status:'SUCCEEDED',video_url:'https://cdn.invalid/v.mp4',last_frame_url:'https://cdn.invalid/end.jpg'};
+  const usage={video_count:1,duration:5.5,input_video_duration:0,output_video_duration:5.5,fps:24,SR:720,dynamic_range:'sdr',ratio:'1259:540',cost:1.2,currency:'CNY'};
+  const poll=(response:unknown)=>pollGeneration(harness(hw,response).context,'dashscope-video','text-to-video','hw','req');
+  const done=await poll({output,usage:{...usage,prompt:'private',nested:{url:'private'},inputTokens:-1,outputTokens:'123'}});
+  assert.deepEqual(done?.artifacts?.[0],{url:output.video_url,mimeType:'video/mp4'});
+  assert.equal(done?.artifacts?.[1]?.role,'last_frame');
+  assert.equal(done?.artifacts?.[1]?.mimeType,'image/jpeg');
+  assert.equal(done?.artifacts?.[1]?.url,output.last_frame_url);
+  assert.deepEqual(done?.usage,usage);
+  const videoOnly=await poll({output:{...output,last_frame_url:undefined},usage:{duration:-1,ratio:'bad',dynamic_range:'secret',currency:'private',cost:'free'}});
+  assert.equal(videoOnly?.artifacts?.length,1);
+  assert.equal(videoOnly?.usage,undefined);
+  await assert.rejects(poll({output:{...output,video_url:undefined}}),/缺少视频地址/);
 });
 
 test('OpenAI image-compose uses /images/edits multipart image[] and Gemini imageConfig validates custom sizes',async()=>{
@@ -409,24 +485,24 @@ test('OpenAI image-compose uses /images/edits multipart image[] and Gemini image
   await submitGeneration(nh.context,request(nb3,{operation:'text-to-image',parameters:{aspectRatio:'16:9',imageSize:'2K'}}));
   assert.deepEqual(nh.body().generationConfig.imageConfig,{aspectRatio:'16:9',imageSize:'2K'});
   assert.throws(()=>validateMediaRequest(nb3,{operation:'text-to-image',parameters:{aspectRatio:'16:9',imageSize:'1920x1080'}}),safelyRejected);
-  validateMediaRequest(nb3,{operation:'text-to-image',parameters:{imageSize:'1920x1080'}});
+  assert.throws(()=>validateMediaRequest(nb3,{operation:'text-to-image',parameters:{imageSize:'1920x1080'}}),safelyRejected);
 });
 
 test('Volcengine Seedream and DashScope Image encode multimodal compose and native flags',async()=>{
   const volc=resolved('volc-image','doubao-seedream-5-0-pro-260628'),vh=harness(volc,{data:[{url:'https://img.invalid/seedream.png'}]});
   assert.deepEqual(getMediaCapabilities(resolved('volc-image','doubao-seedream-3-0-t2i-250415')).operations,['text-to-image']);
-  const volcOut=await submitGeneration(vh.context,request(volc,{operation:'image-compose',inputs:[image,{...image,dataUrl:'data:image/png;base64,ZGVm'}],parameters:{size:'2K',watermark:false,seed:-1}}));
+  const volcOut=await submitGeneration(vh.context,request(volc,{operation:'image-compose',inputs:[image,{...image,dataUrl:'data:image/png;base64,ZGVm'}],parameters:{size:'2K',watermark:false,output_format:'png'}}));
   assert.equal(vh.calls[0]!.url,'https://fixture.invalid/v1/images/generations');
   assert.deepEqual(vh.body().image,[image.dataUrl,'data:image/png;base64,ZGVm']);
   assert.equal(vh.body().watermark,false);
-  assert.equal(vh.body().seed,-1);
+  assert.equal(vh.body().output_format,'png');
   assert.equal(volcOut.artifacts?.[0]?.url,'https://img.invalid/seedream.png');
 
   const dash=resolved('dashscope-image','wan2.7-image-pro'),dh=harness(dash,{output:{choices:[{message:{content:[{image:'data:image/png;base64,YWJj'}]}}]}});
-  const dashOut=await submitGeneration(dh.context,request(dash,{operation:'image-compose',inputs:[image,{...image,dataUrl:'data:image/png;base64,ZGVm'}],parameters:{size:'1024x1024',n:1,negativePrompt:'blur',watermark:false,promptExtend:true,seed:1}}));
+  const dashOut=await submitGeneration(dh.context,request(dash,{operation:'image-compose',inputs:[image,{...image,dataUrl:'data:image/png;base64,ZGVm'}],parameters:{size:'1024x1024',n:1,watermark:false,seed:1}}));
   assert.match(dh.calls[0]!.url,/\/services\/aigc\/multimodal-generation\/generation$/);
   assert.equal(dh.body().parameters.size,'1024*1024');
-  assert.equal(dh.body().parameters.prompt_extend,true);
+  assert.equal(dh.body().parameters.prompt_extend,undefined);
   assert.equal(dh.body().parameters.watermark,false);
   assert.deepEqual(dashOut.artifacts,[{base64:'YWJj',mimeType:'image/png'}]);
 });

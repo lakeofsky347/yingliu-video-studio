@@ -129,3 +129,34 @@ test('session-owned job cancelled during preview setup skips renderer acquisitio
     const outcome=await hooks!.done;assert.equal(outcome.status,'killed');assert.equal(checks,0,'a cancelled setup must not start a renderer check');const snapshot=await hub.call<StudioSnapshot>('current',{projectId:project.projectId});assert.equal(snapshot.task!.status,'cancelled');assert.equal(JSON.parse(await readFile(snapshot.task!.logPath!,'utf8')).status,'cancelled');
   }finally{release();await hub.dispose();await rm(base,{recursive:true,force:true});}
 });
+
+test('session segments preserve frame boundaries and update a blank model project without an implicit render',async t=>{
+  const base=await mkdtemp(join(tmpdir(),'video-session-segments-'));
+  const hub=new ProjectHub(context,{baseDirectory:base}),tools=createSessionTools(context,hub);
+  t.after(async()=>{await hub.dispose();await rm(base,{recursive:true,force:true});});
+  const {DIRECTOR_RULESET_VERSION}=await import('../src/director/index.ts');
+  const call=(name:string,input:object)=>run(tools,name,input,'session-segments');
+  const created=await call('video_project',{action:'create',title:'分段测试',productionMode:'model_video',blank:true,
+    target:{width:1920,height:1080,fps:{num:24,den:1}}});
+  assert.equal(created.shotCount,0);
+  const plan={version:1,ruleSetVersion:DIRECTOR_RULESET_VERSION,filmKind:'general',characters:[],worldLayouts:[],identityMap:[],storyBeats:[],
+    shots:[4,3,4,2.5,1.5,4,4,3.5,3.5].map((durationSeconds,i)=>({durationSeconds,shotId:`S${i+1}`,
+      title:'湖面',visualPrompt:'微风拂过湖面',narration:'',audioStrategy:'silent',performance:[],dialogue:[],events:[],references:[],acceptance:[]}))};
+  assert.equal((await call('video_director',{action:'validate',plan})).ok,true);
+  assert.equal((await call('video_director',{action:'validate',projectId:created.projectId,plan})).ok,false);
+  const provider=await hub.models.saveConnection({protocol:'gemini-video',baseUrl:'https://fixture.invalid/v1beta',auth:'none'});
+  const model=await hub.models.saveModel({connectionId:provider.id,model:'veo-3.1-generate-preview',inputModalities:['text','image']});
+  const limited=await call('video_director',{action:'segments',modelId:model.id,operation:'image-to-video',
+    plan:{...plan,shots:[4,2,4].map((durationSeconds,i)=>({...plan.shots[i],durationSeconds}))}});
+  assert.deepEqual(limited.constraint,{modelId:model.id,operation:'image-to-video',durations:[4,6,8]});
+  assert.deepEqual(limited.segments.map((s:any)=>s.durationSeconds),[6,4]);
+  assert.equal(limited.revision,created.revision);
+  const cut=await call('video_director',{action:'segments',plan});
+  assert.equal(cut.revision,created.revision);assert.equal(cut.totalFrames,720);
+  const saved=await call('video_update',{expectedRevision:cut.revision,update:{shots:cut.shots}});
+  assert.equal(saved.pendingVideoCount,2);assert.deepEqual(saved.shots.map((s:any)=>s.durationFrames),[360,360]);
+  const page=await call('video_project',{action:'get',section:'shots'});
+  assert.equal(page.items[0].sourcePath,undefined);
+  const roundtrip=await call('video_update',{expectedRevision:page.revision,update:{shots:page.items}});
+  assert.deepEqual(roundtrip.shots,saved.shots);assert.equal(roundtrip.task?.error,undefined);
+});

@@ -46,6 +46,8 @@ export interface SubtitleCue {
 }
 export interface AudioMixSettings {
   autoDucking?:boolean;
+  /** Include retained video sound in the music ducking bus when autoDucking is enabled. */
+  duckVideoAudio?:boolean;
   duckingDb?:number;
   targetLufs?:number;
   voiceReverb?:'none'|'room'|'hall'|'phone';
@@ -59,7 +61,8 @@ export interface VideoClip {
   id:string; shotId:string; assetId:string; trimStart:number; trimEnd?:number;
   speed:number; fit:'cover'|'contain'; audio:'mute'|'keep'|'extract';
 }
-export interface TtsSettings {endpoint:string;model:string;voice:string;apiKey?:string;speed:number;enabled:boolean;requestTimeoutMs?:number;protocol?:'speech'|'mimo-speech';instructions?:string;responseFormat?:'wav'|'mp3'}
+export type SpeechResponseFormat = 'wav'|'mp3'|'opus'|'aac'|'flac';
+export interface TtsSettings {endpoint:string;model:string;voice:string;apiKey?:string;speed:number;enabled:boolean;requestTimeoutMs?:number;protocol?:'speech'|'mimo-speech';instructions?:string;responseFormat?:SpeechResponseFormat}
 export interface SpeechModelSummary {
   connectionId:string;connectionName:string;modelId:string;modelName:string;model:string;
   protocol:import('../models/contracts.ts').ModelProtocol;voice?:string;instructions?:string;ready:boolean;message?:string;

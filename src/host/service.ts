@@ -3,7 +3,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {readFile,mkdir,readdir,rename,open,rm} from 'node:fs/promises';
 import {resolve,join,relative,isAbsolute} from 'node:path';
 import {homedir} from 'node:os';
-import {createProject,compileSpec,defaultSceneSource,updateShot,updateTarget,validateProject,reorderShots} from '../core/index.ts';
+import {createProject,compileSpec,defaultSceneSource,updateShot,updateTarget,validateProject,validateGraph,reorderShots} from '../core/index.ts';
 import {applyCanvasToProject,assertCanvasDocument,demoteShotToDraftNode,hasCycle,isLayoutOnlyProjectDiff,promoteDraftShotToSequence,reconcileCanvasWithProject} from '../core/canvas.ts';
 import {alignNodes,autoArrangeCanvas} from '../client/canvas/snap.ts';
 import type {CanvasDocumentV1,CanvasEdgeRecord,CanvasFrameRecord,CanvasNodeRecord} from '../shared/canvas-types.ts';
@@ -14,7 +14,7 @@ import {ProjectStore,projectPath,validateStoredProject,validateSources} from './
 import {exportProjectArchive,importProjectArchive} from './project-archive.ts';
 import {exportTimelineExchange} from './timeline-exchange.ts';
 import {VideoRenderer,detectEnvironment,renderCheckError} from './renderer.ts';
-import {DshSceneGenerator,parseSceneSource,normalizeStoryboard} from './generator.ts';
+import {DshSceneGenerator,parseSceneSource,normalizeStoryboard,replaceStoryboard,patchStoryboard} from './generator.ts';
 import {SpeechSynthesizer,extractVideoAudio} from './audio.ts';
 import {ProjectFileOpener} from './file-opener.ts';
 import type {MediaProjectPort} from '../jobs/contracts.ts';
@@ -98,7 +98,7 @@ export class StudioService {
     try{this.settings={...this.settings,...JSON.parse(await readFile(join(this.baseDirectory,'environment.json'),'utf8'))};}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
     await this.readSpeechSettings();
     const recent=this.restoreRecent?await this.store.recent():[];
-    if(recent[0])try{this.project=await this.store.open(recent[0].path);this.root=recent[0].path;await this.recoverTask();await this.refreshPreview();}catch{/* Recent path may have been moved; keep the picker usable. */}
+    if(recent[0])try{this.project=await this.store.open(recent[0].path);this.root=recent[0].path;await this.recoverTask();await this.refreshAfterCommit();}catch{/* Recent path may have been moved; keep the picker usable. */}
   }
   async snapshot():Promise<StudioSnapshot>{await this.initialized;const credentials=this.credentials();return structuredClone({project:this.project,root:this.root,task:this.task,previewUrl:this.previewUrl,previewRevision:this.previewRevision,previewContentRevision:this.previewContentRevision,assetBaseUrl:this.assetBaseUrl,audioUrl:this.audioUrl,tts:{...this.tts,apiKey:undefined},ttsConfigured:!!(await credentials?.resolve('DSH_VIDEO_STUDIO_TTS_API_KEY')),providers:this.providers,environment:detectEnvironment(this.settings),recent:await this.store.recent()});}
   /** Trusted host port: generated paths never cross the public RPC or model tool surface. */
@@ -174,24 +174,28 @@ export class StudioService {
     return this.enqueue(async()=>{
       if(this.disposed)throw new Error('插件服务已停止');this.assertIdle();const {root,project}=this.required();
       if(input.projectId!==project.id)throw new Error('媒体任务工程不匹配');
-      const applications=(project.extensions.mediaApplications??{}) as Record<string,{assetIds:string[];revision:number}>;
-      const prior=applications[input.provenance.taskId];if(prior)return structuredClone(prior);
+      const applications=(project.extensions.mediaApplications??{}) as Record<string,{assetIds:string[];revision:number;shotId?:string|null}>;
+      const prior=applications[input.provenance.taskId];
+      if(prior){
+        if(prior.shotId!==undefined&&prior.shotId!==(input.shotId??null))throw new Error('素材已采用，不能重复绑定到其他镜头');
+        return {assetIds:[...prior.assetIds],revision:prior.revision};
+      }
       this.assertRevision(input,true);if(input.shotId&&!project.shots.some(shot=>shot.id===input.shotId))throw new Error('媒体任务镜头已不存在');
       if(!input.productionPolicyFingerprint)throw new Error('采用媒体必须有宿主记录的制作许可快照');
       await this.authorizeMediaOperation(input.provenance.operation,input.shotId,input.productionPolicyFingerprint);
       const next=structuredClone(project),assetIds:string[]=[];
       for(const file of input.files){
         const asset=await this.store.importAsset(root,{path:file.path,mime:file.mimeType,name:file.name,description:input.provenance.prompt},this.settings);
-        Object.assign(asset,{generation:structuredClone(input.provenance),provenance:{origin:'model_generation',usage:'production'}});next.assets.push(asset);assetIds.push(asset.id);next.graph.positions[asset.id]=[60,80+(next.assets.length-1)*180];
+        Object.assign(asset,{generation:structuredClone(input.provenance),provenance:{origin:'model_generation',usage:file.role==='last_frame'?'reference_only':'production'}});next.assets.push(asset);assetIds.push(asset.id);next.graph.positions[asset.id]=[60,80+(next.assets.length-1)*180];
       }
       if(!assetIds.length)throw new Error('媒体任务没有可采用的结果');
       const shot=next.shots.find(item=>item.id===input.shotId);
       if(shot){
-        const imageIds=next.assets.filter(asset=>assetIds.includes(asset.id)&&asset.kind==='image').map(asset=>asset.id);shot.assetIds=[...new Set([...shot.assetIds,...imageIds])];
+        const imageIds=next.assets.filter(asset=>assetIds.includes(asset.id)&&asset.kind==='image'&&asset.provenance?.usage!=='reference_only').map(asset=>asset.id);shot.assetIds=[...new Set([...shot.assetIds,...imageIds])];
         const video=next.assets.find(asset=>assetIds.includes(asset.id)&&asset.kind==='video');
         if(video){next.schemaVersion=3;shot.visual={kind:'model_video'};next.videoClips=[...(next.videoClips??[]).filter(clip=>clip.shotId!==shot.id),{id:randomUUID(),shotId:shot.id,assetId:video.id,trimStart:0,trimEnd:video.duration,speed:1,fit:'cover',audio:video.hasAudio?'keep':'mute'}];if(video.hasAudio)next.target.audioMode='mixed';}
       }
-      const applied={assetIds,revision:project.revision+1};next.extensions.mediaApplications={...applications,[input.provenance.taskId]:applied};
+      const applied={assetIds,revision:project.revision+1};next.extensions.mediaApplications={...applications,[input.provenance.taskId]:{...applied,shotId:input.shotId??null}};
       await this.persist(next,{},'采用生成媒体');return structuredClone(applied);
     });
   }
@@ -245,17 +249,28 @@ export class StudioService {
   }
   private required(){if(!this.project||!this.root)throw new Error('请先新建或打开项目');return {project:this.project,root:this.root};}
   private assertIdle(){if(this.task?.status==='running')throw new Error('已有任务运行，请等待或取消');}
-  private async refreshPreview(){
+  private async refreshPreview(automatic=false){
     if(!this.project||!this.root)return;
+    if(automatic)await this.renderer.syncPreviewPolicy(this.root,this.project);
     this.assetBaseUrl=await this.renderer.assetBaseUrl(this.root);
     for(const output of this.project.outputs){output.path=join(this.root,'exports',output.id,'video.mp4');output.url=new URL(`exports/${encodeURIComponent(output.id)}/video.mp4`,this.assetBaseUrl).href;}
-    try{compileSpec(this.project);}catch{this.previewUrl=null;this.previewRevision=null;this.previewContentRevision=null;this.audioUrl=null;return;}
+    this.previewUrl=null;this.previewRevision=null;this.previewContentRevision=null;this.audioUrl=null;
+    if(automatic&&!validateGraph(this.project).ok)return;
+    const spec=compileSpec(this.project);
+    if(automatic&&productionMode(this.project)==='model_video'){
+      // Pending shots have no frames yet. Still check the rest for policy or provenance errors.
+      const ready=spec.shots.filter(shot=>shot.videoClip||shot.visual?.kind!=='model_video'&&shot.visual?.kind!=='imported_video');
+      if(ready.length!==spec.shots.length){
+        assertProductionComposition({...this.project,shotOrder:ready.map(shot=>shot.id)});
+        return;
+      }
+    }
     this.previewUrl=await this.renderer.preview(this.root,this.project);this.previewRevision=this.project.revision;this.previewContentRevision=this.previewRevision;
     this.audioUrl=await this.renderer.audioPreview(this.root,this.project,this.settings);
     for(const output of this.project.outputs){output.path=join(this.root,'exports',output.id,'video.mp4');output.url=new URL(`exports/${encodeURIComponent(output.id)}/video.mp4`,this.assetBaseUrl).href;}
   }
   private async refreshAfterCommit():Promise<void>{
-    try{await this.refreshPreview();}catch(error){
+    try{await this.refreshPreview(true);}catch(error){
       this.previewUrl=null;this.previewRevision=null;this.previewContentRevision=null;this.audioUrl=null;
       const message=await this.redact(error instanceof Error?error.message:String(error)),now=new Date().toISOString();
       const failed:RecordedTask={id:randomUUID(),kind:'preview',status:'failed',progress:0,message:'工程已保存，预览准备失败：'+message,error:message,startedAt:now,finishedAt:now,revision:this.required().project.revision,failure:taskFailure(error,'preview_refresh'),recordVersion:1,request:this.recordedRequest('preview',{})};
@@ -294,19 +309,29 @@ export class StudioService {
     await this.refreshAfterCommit();
   }
   private async apply(data:any){
-    this.assertIdle();const {root,project:current}=this.required();let project=structuredClone(current);
+    this.assertIdle();const {project:current}=this.required();let project=structuredClone(current);
     const incoming=data.project??{};
     const metadata={...incoming,...data};
     for(const key of ['title','topic'] as const)if(typeof metadata[key]==='string')project[key]=metadata[key];
     if(metadata.targetDuration!==undefined)project.targetDuration=Number(metadata.targetDuration);
     if(metadata.target)project=updateTarget(project,metadata.target);
     if(metadata.graph)project.graph=structuredClone(metadata.graph);
-    if(metadata.assets){if(!Array.isArray(metadata.assets))throw new Error('assets须为数组');project.assets=structuredClone(metadata.assets);}
-    if(metadata.storyboard){project.shots=normalizeStoryboard(metadata.storyboard,project);project.shotOrder=project.shots.map(s=>s.id);delete project.extensions.graphEdges;}
-    if(metadata.shots){if(!Array.isArray(metadata.shots))throw new Error('shots须为数组');project.shots=structuredClone(metadata.shots);project.shotOrder=project.shots.map(s=>s.id);delete project.extensions.graphEdges;}
-    if(metadata.shotOrder)project=reorderShots(project,metadata.shotOrder);
-    for(const item of metadata.shotPatches??[])project=updateShot(project,item.id??item.shotId,item.patch);
+    if(metadata.assets!==undefined){
+      if(!Array.isArray(metadata.assets))throw new Error('assets须为数组');
+      if(metadata.assets.some((asset:unknown)=>!asset||typeof asset!=='object'||Array.isArray(asset)))throw new Error('镜头与资产必须是对象');
+      project.assets=structuredClone(metadata.assets);
+    }
+    if(metadata.shots!==undefined||metadata.storyboard!==undefined){
+      project.shots=metadata.shots!==undefined?replaceStoryboard(project,metadata.shots):normalizeStoryboard(metadata.storyboard,project);
+      project.shotOrder=project.shots.map(s=>s.id);delete project.extensions.graphEdges;
+    }
+    if(metadata.shotOrder!==undefined){
+      if(!Array.isArray(metadata.shotOrder))throw new Error('镜头、资产和镜头顺序须为数组');
+      project=reorderShots(project,metadata.shotOrder);
+    }
+    if(metadata.shotPatches!==undefined)project.shots=patchStoryboard(project.shots,metadata.shotPatches);
     if(metadata.audioClips!==undefined)project.audioClips=structuredClone(metadata.audioClips);
+    if(metadata.audioMix!==undefined)project.audioMix=structuredClone(metadata.audioMix);
     if(metadata.sessionIds)project.sessionIds=[...new Set<string>(metadata.sessionIds)];
     if(metadata.productionPolicy!==undefined||metadata.schemaVersion!==undefined)throw new Error('制作模式只能由用户在制作要求中确认，普通更新不能修改');
     if(metadata.videoClips!==undefined)project.videoClips=structuredClone(metadata.videoClips);
@@ -317,7 +342,11 @@ export class StudioService {
     if(metadata.extensions)project.extensions={...project.extensions,...metadata.extensions};
     this.assertPublicProjectUpdate(current,project);
     this.fitAudio(project);
-    const sources=(metadata.sources??[]).map((item:any)=>({shotId:item.shotId,source:parseSceneSource(JSON.stringify(item.source))}));
+    if(metadata.sources!==undefined&&!Array.isArray(metadata.sources))throw new Error('sources 须为数组');
+    const sources=(metadata.sources??[]).map((item:any)=>{
+      if(!item?.source)throw new Error('场景源码需要 html、css、js 三个字符串');
+      return {shotId:item.shotId,source:parseSceneSource(JSON.stringify(item.source))};
+    });
     await this.persist(project,validateSources(project,sources),String(data.label??'应用分镜与源码变更'));
   }
   private assertActiveVisuals(project:VideoProject):void{
@@ -332,6 +361,10 @@ export class StudioService {
   }
   /** Edits may change content, never the host's authority or the origin of an existing file. */
   private assertPublicProjectUpdate(current:VideoProject,next:VideoProject):void{
+    if(!Array.isArray(next.shots)||!Array.isArray(next.assets)||!Array.isArray(next.shotOrder))throw new Error('镜头、资产和镜头顺序须为数组');
+    if(next.audioClips!==undefined&&(!Array.isArray(next.audioClips)||next.audioClips.some(clip=>!clip)))throw new Error('音频片段引用无效');
+    if(next.videoClips!==undefined&&!Array.isArray(next.videoClips))throw new Error('视频片段须为数组');
+    if(next.videoClips?.some(clip=>!clip))throw new Error('视频片段无效');
     if(next.extensions?.canvas!==undefined&&JSON.stringify(current.extensions.canvas)!==JSON.stringify(next.extensions.canvas))assertCanvasDocument(next.extensions.canvas);
     if(next.schemaVersion!==current.schemaVersion||productionPolicyFingerprint(current)!==productionPolicyFingerprint(next))throw new Error('普通保存不能更改制作模式、许可或工程格式');
     for(const key of ['mediaApplications','workflowApplications','workflowInitializations','importApplications','directorDocument','directorApprovedDocument','previzApprovals'])if(JSON.stringify(current.extensions[key])!==JSON.stringify(next.extensions[key]))throw new Error('普通编辑不能伪造媒体任务或协作采用回执');
@@ -341,7 +374,14 @@ export class StudioService {
       const oldFields=previous as unknown as Record<string,unknown>,newFields=asset as unknown as Record<string,unknown>;
       for(const key of new Set([...Object.keys(oldFields),...Object.keys(newFields)]))if(!['name','description','text'].includes(key)&&JSON.stringify(oldFields[key])!==JSON.stringify(newFields[key]))throw new Error('普通编辑不能修改媒体来源、用途、文件身份或探测元数据');
     }
-    for(const shot of next.shots)if(!shot.visual){shot.visual=current.shots.find(item=>item.id===shot.id)?.visual??{kind:productionMode(next)==='code_animation'?'code':productionMode(next)==='model_video'?'model_video':'unresolved'};}
+    const priorShots=new Map(current.shots.map(shot=>[shot.id,shot]));
+    for(const shot of next.shots){
+      if(!shot||typeof shot!=='object'||Array.isArray(shot))throw new Error('镜头与资产必须是对象');
+      const previous=priorShots.get(shot.id);
+      if(previous&&shot.sourcePath!==previous.sourcePath)throw new Error('镜头源码路径由宿主管理，不能改写');
+      for(const key of ['assetIds','referenceIds'] as const)if(!Array.isArray(shot[key]))throw new Error(`镜头 ${shot.id} 的 ${key} 须为数组`);
+      if(!shot.visual)shot.visual=previous?.visual??{kind:productionMode(next)==='code_animation'?'code':productionMode(next)==='model_video'?'model_video':'unresolved'};
+    }
     this.assertActiveVisuals(next);const document=readDirectorDocument(next);if(document)validateProjectDirectorPlan(next,document.plan);
   }
   private fitAudio(project:VideoProject,fitDuration=true):void{
@@ -1053,8 +1093,8 @@ export class StudioService {
         case 'saveSource':{this.assertIdle();const {root,project}=this.required();const shot=project.shots.find(s=>s.id===data.shotId);if(!shot)throw new Error('镜头已不存在');const source=parseSceneSource(JSON.stringify(data.source));await this.persist(project,{[shot.id]:source},'保存镜头源码');if(data.check!==false)await this.start('preview',async signal=>{const checked=await this.renderer.check(root,this.required().project,this.settings,signal);if(!checked.ok)throw renderCheckError(checked);await this.store.markSourceGood(root,shot);},shot.id,this.recordedRequest('preview',data));break;}
         case 'restoreSource':{this.assertIdle();const {root,project}=this.required();const shot=project.shots.find(s=>s.id===data.shotId);if(!shot)throw new Error('镜头已不存在');const source=await this.store.restorationSource(root,shot);await this.persist(project,{[shot.id]:source},'恢复镜头源码');break;}
         case 'preview':{
+          if(data.prepareOnly===true){this.assertRevision(data,true);this.assertIdle();await this.refreshPreview(true);break;}
           const {root,project}=this.required();compileSpec(project);
-          if(data.prepareOnly===true){this.assertRevision(data,true);this.assertIdle();await this.refreshPreview();break;}
           await this.start('preview',async signal=>{await this.refreshPreview();signal.throwIfAborted();this.progress(.1,'检查资源与关键帧');const checked=await this.renderer.check(root,this.required().project,this.settings,signal);if(!checked.ok)throw renderCheckError(checked);for(const shot of this.required().project.shots)await this.store.markSourceGood(root,shot);},undefined,this.recordedRequest('preview',data),data._retryOf);break;
         }
         case 'generate':{
@@ -1063,7 +1103,7 @@ export class StudioService {
           await this.start(kind,async signal=>{
             if(kind==='storyboard'){
               const shots=await this.generator(root).storyboard(structuredClone(project),route,signal);signal.throwIfAborted();await this.enqueue(async()=>{signal.throwIfAborted();this.assertRevision({expectedRevision:project.revision});const current=structuredClone(this.required().project);
-              current.shots=shots;for(const shot of shots)shot.visual={kind:productionMode(current)==='code_animation'?'code':productionMode(current)==='model_video'?'model_video':'unresolved'};current.shotOrder=shots.map(s=>s.id);delete current.extensions.graphEdges;current.revision++;
+              current.shots=shots;current.shotOrder=shots.map(s=>s.id);delete current.extensions.graphEdges;current.revision++;
               if(current.subtitles)current.subtitles=current.subtitles.filter(cue=>!cue.shotId||current.shotOrder.includes(cue.shotId));
               for(let i=0;i<shots.length;i++)current.graph.positions[shots[i]!.id]=[420+i*340,160];current.graph.positions['film-output']=[420+shots.length*340,160];await this.persist(current,productionMode(current)==='code_animation'?Object.fromEntries(shots.map(s=>[s.id,defaultSceneSource()])):{},'模型生成分镜',this.task?.id);});
             }else{

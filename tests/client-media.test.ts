@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createProject, defaultSceneSource } from '../src/core/index.ts';
 import { StudioController } from '../src/client/controller.ts';
-import { eligibleMediaBatchShots, mediaModels, mediaUsageLabel } from '../src/client/MediaPanel.tsx';
+import { eligibleMediaBatchShots, mediaModels, mediaProgressLabel, mediaUsageLabel } from '../src/client/MediaPanel.tsx';
 import { getSpeechModelProfile, recommendedInputModalities } from '../src/models/capabilities.ts';
 import type { StudioApi, StudioSnapshot } from '../src/shared/types.ts';
 import type { RegistrySnapshot } from '../src/models/contracts.ts';
@@ -91,4 +91,12 @@ test('recommendedInputModalities and getSpeechModelProfile align model defaults 
   assert.equal(getSpeechModelProfile('speech','mimo-v2.5-tts-voiceclone').supportsCloneAudioDataUri,true);
   assert.equal(getSpeechModelProfile('speech','mimo-v2.5-tts').requiresVoice,false);
   assert.equal(getSpeechModelProfile('speech','tts-1').requiresVoice,true);
+});
+
+test('provider usage and elapsed time never invent a price or a zero-percent estimate',()=>{
+  const pending={phase:'running' as const,progress:0,createdAt:new Date(0).toISOString()};
+  assert.equal(mediaProgressLabel(pending,14000),'已用 14 秒');
+  assert.equal(mediaProgressLabel({...pending,progress:.21},14000),'21%');
+  assert.equal(mediaProgressLabel({...pending,phase:'failed'},14000),'');
+  assert.equal(mediaUsageLabel({usage:{output_video_duration:15}}),'服务商记录输出 15 秒 · 费用未知');
 });

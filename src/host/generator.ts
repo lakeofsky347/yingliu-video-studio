@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
-import {resolve} from 'node:path';
-import {defaultShot,compileSpec,normalizeSceneDurations} from '../core/index.ts';
+import {projectPath} from './store.ts';
+import {defaultShot,compileSpec,normalizeSceneDurations,productionMode} from '../core/index.ts';
 import type {SceneGenerator,VideoProject,Shot,SceneSource,ModelRoute} from '../shared/types.ts';
 import type {HostContext} from './platform.ts';
 
@@ -58,13 +58,88 @@ function normalizeShotPatch(value:unknown):Partial<Shot> {
   return patch;
 }
 
+function storyboardShot(project:VideoProject,index:number):Shot {
+  const shot=defaultShot(index,project.target.fps),mode=productionMode(project);
+  const base=mode==='hybrid'?project.productionPolicy?.baseMode:mode;
+  shot.visual={kind:base==='code_animation'?'code':base==='model_video'?'model_video':'unresolved'};
+  return shot;
+}
+
+/** Public edits are strict. Unlike model suggestions, invalid edits must not silently discard user data. */
+function editedShot(base:Shot,value:unknown):Shot {
+  if(!record(value))throw new Error('shotPatch 须为镜头字段对象');
+  if(value.id!==undefined&&value.id!==base.id)throw new Error('不能改写镜头 ID');
+  if(value.sourcePath!==undefined&&value.sourcePath!==base.sourcePath)throw new Error('镜头源码路径由宿主管理，不能改写');
+  const shot={...base};
+  for(const key of ['title','intent','composition','action','narration'] as const){
+    const text=value[key];if(text===undefined)continue;
+    if(typeof text!=='string')throw new Error(`镜头 ${base.id} 的 ${key} 须为文字`);
+    shot[key]=text;
+  }
+  if(value.durationFrames!==undefined){
+    if(typeof value.durationFrames!=='number')throw new Error(`镜头 ${base.id} 时长须为正整数帧`);
+    shot.durationFrames=value.durationFrames;
+  }
+  if(value.transition!==undefined){
+    if(value.transition!=='cut'&&value.transition!=='fade')throw new Error(`镜头 ${base.id} 转场无效`);
+    shot.transition=value.transition;
+  }
+  for(const key of ['assetIds','referenceIds'] as const){
+    const ids=value[key];if(ids===undefined)continue;
+    if(!Array.isArray(ids)||ids.some(id=>typeof id!=='string'))throw new Error(`shotPatch.${key} 须为资产 ID 数组`);
+    shot[key]=[...ids];
+  }
+  if(value.params!==undefined){
+    if(!record(value.params))throw new Error('shotPatch.params 须为参数对象');
+    shot.params={...base.params};
+    for(const [key,param] of Object.entries(value.params)){
+      if(['__proto__','constructor','prototype'].includes(key)||typeof param!=='string'&&typeof param!=='number'&&typeof param!=='boolean')throw new Error(`镜头 ${base.id} 参数 ${key} 无效`);
+      shot.params[key]=param;
+    }
+  }
+  if(value.visual!==undefined){
+    const kind=record(value.visual)?value.visual.kind:undefined;
+    if(kind!=='code'&&kind!=='model_video'&&kind!=='imported_video'&&kind!=='hybrid'&&kind!=='unresolved')throw new Error(`镜头 ${base.id} 缺少画面来源标记`);
+    if(kind==='unresolved'&&base.visual?.kind!=='unresolved')throw new Error(`镜头 ${base.id} 尚未确认画面来源`);
+    shot.visual={kind};
+  }
+  return shot;
+}
+
+/** A complete replacement controls membership and order. Only a matching ID can inherit saved fields. */
+export function replaceStoryboard(project:VideoProject,rows:unknown):Shot[] {
+  if(!Array.isArray(rows))throw new Error('shots须为数组');
+  const previous=new Map(project.shots.map(shot=>[shot.id,shot]));
+  return Array.from(rows,(row:unknown,index)=>{
+    if(!record(row))throw new Error(`第 ${index+1} 个镜头须为对象`);
+    const id=row.id;
+    if(id===undefined)return editedShot(storyboardShot(project,index),row);
+    if(typeof id!=='string'||!/^[a-zA-Z0-9_-]{1,100}$/.test(id)||Object.hasOwn(Object.prototype,id)||id==='prototype')throw new Error('工程、镜头和资产 ID 无效');
+    const base=previous.get(id)??{...storyboardShot(project,index),id,sourcePath:`shots/${id}`};
+    return editedShot(base,row);
+  });
+}
+
+export function patchStoryboard(shots:Shot[],patches:unknown):Shot[] {
+  if(!Array.isArray(patches))throw new Error('shotPatches 须为数组');
+  const byId=new Map(shots.map(shot=>[shot.id,shot]));
+  for(const item of patches){
+    if(!record(item))throw new Error('shotPatch 须为镜头字段对象');
+    const id=item.id??item.shotId;
+    const base=typeof id==='string'?byId.get(id):undefined;
+    if(!base)throw new Error('镜头已不存在');
+    byId.set(base.id,editedShot(base,item.patch));
+  }
+  return shots.map(shot=>byId.get(shot.id)!);
+}
+
 /** Normalize model suggestions without allowing them to replace business IDs or source paths. */
 export function normalizeStoryboard(value:unknown,project:VideoProject):Shot[] {
   if(!record(value)||!Array.isArray(value.shots)||!value.shots.length)throw new Error('模型没有返回镜头');
   const known=new Set(project.assets.map(a=>a.id));
   const shots:Shot[]=value.shots.map((data:unknown,index:number)=>{
     if(!record(data))throw new Error(`第 ${index+1} 个镜头须为对象`);
-    const shot=defaultShot(index,project.target.fps);
+    const shot=storyboardShot(project,index);
     for(const key of ['title','intent','composition','action','narration'] as const)if(typeof data[key]==='string'&&(key!=='title'||data[key].trim()))shot[key]=data[key];
     const seconds=Number(data.durationSeconds),duration=Number.isFinite(seconds)&&seconds>0?seconds:6;
     shot.durationFrames=Math.max(1,Math.round(duration*project.target.fps.num/project.target.fps.den));
@@ -80,10 +155,13 @@ export function normalizeStoryboard(value:unknown,project:VideoProject):Shot[] {
 export class DshSceneGenerator implements SceneGenerator {
   constructor(private ctx:HostContext,private projectRoot:()=>string,private onText:(text:string)=>void=()=>{}){}
   private async ask(project:VideoProject,route:ModelRoute,signal:AbortSignal,input:object,maxTokens=10000):Promise<string>{
+    signal.throwIfAborted();
     if(!route.provider||!route.model)throw new Error('请选择 DSH 已配置的供应商和模型');
-    const models=await this.ctx.llm.listModels(route.provider);
-    if(!models.some(m=>m.id===route.model))throw new Error('所选模型已不可用，请刷新模型目录');
-    const modelInfo=await this.ctx.llm.resolveModelInfo?.(route.provider,route.model,signal)??models.find(m=>m.id===route.model);
+    const models=await this.ctx.llm.listModels(route.provider),model=models.find(m=>m.id===route.model);
+    if(!model)throw new Error('所选模型已不可用，请刷新模型目录');
+    signal.throwIfAborted();
+    const modelInfo=await this.ctx.llm.resolveModelInfo?.(route.provider,route.model,signal)??model;
+    if(modelInfo?.inputModalities?.length&&!modelInfo.inputModalities.includes('text'))throw new Error('当前 DSH 模型未声明文本输入能力，请选择创作模型');
     const content:any[]=[{type:'text',text:JSON.stringify(input)}];
     const attachments=this.ctx.get?.('attachments') as {saveImage?(input:{data:Uint8Array;mediaType:string;name:string}):Promise<unknown>}|undefined;
     if(modelInfo?.inputModalities?.includes('image')&&attachments?.saveImage){
@@ -92,15 +170,22 @@ export class DshSceneGenerator implements SceneGenerator {
       for(const asset of project.assets.filter(a=>a.kind==='image'&&a.path&&(!ids||ids.has(a.id)))){
         signal.throwIfAborted();
         content.push({type:'text',text:`资产 ${asset.id}，名称 ${asset.name}，说明 ${asset.description}`});
-        const attachment=await attachments.saveImage({data:await readFile(resolve(this.projectRoot(),asset.path!)),mediaType:asset.mime??'image/png',name:asset.name});
+        const path=await projectPath(this.projectRoot(),asset.path!);
+        const data=await readFile(path,{signal});
+        signal.throwIfAborted();
+        const attachment=await attachments.saveImage({data,mediaType:asset.mime??'image/png',name:asset.name});
         content.push({type:'image',attachment});
       }
     }
+    signal.throwIfAborted();
     let output='';let stopped=false;
     const system=project.videoStyle?`${SYSTEM}\n\n用户选择的制作风格：${project.videoStyle.name}\n${project.videoStyle.prompt}`:SYSTEM;
     for await(const chunk of this.ctx.llm.stream({...route,messages:[{id:randomUUID(),role:'user',source:{kind:'user'},content}],system,maxTokens,sessionId:project.sessionIds?.[0]??`video-studio-${randomUUID()}`,signal})){
       signal.throwIfAborted();
-      if(chunk.type==='text-delta'){output+=chunk.text??'';this.onText(output);}
+      if(chunk.type==='text-delta'){
+        if(stopped)throw new Error('模型在结束后继续返回文本');
+        output+=chunk.text??'';if(output.length>1_000_000)throw new Error('模型输出超出工作流限制');this.onText(output);
+      }
       if(chunk.type==='finish'){
         if(chunk.reason?.kind==='stop')stopped=true;
         else throw new Error(chunk.reason?.failure?.message??(chunk.reason?.kind==='max-tokens'?'模型输出达到上限，请缩小修改范围后重试':'模型生成未完成'));

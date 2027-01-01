@@ -1,18 +1,17 @@
 {
   "repository": "https://github.com/lakeofsky347/yingliu-video-studio",
   "package": "yingliu-video-studio",
-  "version": "3.0.1",
+  "version": "4.0.0",
   "releaseChanges": [
-    "Align 9 multimodal adapters and capability matrices with official provider documentation (dashscope-video, volc-video, gemini-image, gemini-video, kling-video, minimax-video, images, openai-videos, replicate-lipsync)",
-    "Filter Gemini image model discovery to exclude non-image generateContent models and skip thought preview parts",
-    "Add DashScope Wan 2.7 (ratio/media), legacy I2V, and KF2V routing plus explicit refusals for unsupported specialized protocols (r2v/videoedit/s2v/vace, Imagen, Gemini Omni, Kling Omni, MiniMax S2V-01)",
-    "Add first-last-frame, status, and error handling fixes for Seedance (expired + DELETE cancel), Kling (image_tail, mode pro, code checks), MiniMax (last_frame_image, base_resp checks), Veo (lastFrame, inline base64, RAI reasons), and Replicate (array output + error propagation)",
-    "Enforce OpenAI Images per-model parameters/sizes, fix b64_json MIME detection from output_format, and remove nonexistent OpenAI Videos /cancel endpoint calls",
-    "Refresh Chinese README for v3.0 and stabilize canvas/CI tests"
+    "Round-trip storyboard rows, plan model-aware segments, and preflight entire visual batches",
+    "Extend HappyWan references and last-frame handling, and support ducking retained video audio",
+    "Align per-model image, video, lip-sync and speech capabilities with request encoding and task recovery",
+    "Filter choices in the editor and canvas, paginate discovery and protect inline speech samples",
+    "Validate DSH creation and vision inputs without changing the selected model route"
   ],
   "compatibility": "Uses the DSH locale service for Chinese and English UI. Project schema remains v3 and reads v1/v2; existing film content is preserved. Legacy production mode needs explicit confirmation. Public mutations require expectedRevision. The left navigation entry remains available when optional conversation or right-sidebar APIs are absent.",
-  "baseReleaseCommit": "b51de28313634e0129c53d848dd1885266abbc94",
-  "previousRelease": "3.0.0",
+  "baseReleaseCommit": "e28bc4fd9082b16cd37785bb848f5c90914f1885",
+  "previousRelease": "3.0.1",
   "selectiveMigration": {
     "date": "2026-11-11",
     "donorRepository": "https://github.com/lakeofsky347/yingliu-agent",
@@ -38,7 +37,7 @@
     },
     "releaseVersion": "0.8.0"
   },
-  "releaseDocumentation": "docs/RELEASE-3.0.1.md",
+  "releaseDocumentation": "docs/RELEASE-4.0.0.md",
   "internationalization": {
     "codeCommit": "3886393974d176c4a5d24690bc4211611e6faee7",
     "locales": [

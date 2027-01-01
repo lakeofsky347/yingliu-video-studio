@@ -31,6 +31,8 @@ export interface WorkflowRecord {
 }
 export interface WorkflowCandidate {project:VideoProject;sources:Record<string,SceneSource>}
 export interface WorkflowPort {
+  videoModel?():Promise<import('../models/contracts.ts').ResolvedModel>;
+  imageModel?():Promise<import('../models/contracts.ts').ResolvedModel>;
   snapshot(projectId:string):Promise<StudioSnapshot>;
   source(projectId:string,shotId:string):Promise<SceneSource>;
   text(role:'director'|'scene'|'vision',prompt:string,signal:AbortSignal,request:WorkflowRequest,images?:{bytes:Uint8Array;mime:string}[]):Promise<string>;

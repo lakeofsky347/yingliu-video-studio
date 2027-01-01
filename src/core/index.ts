@@ -145,6 +145,7 @@ export function validateProject(project:VideoProject,options:{portablePaths?:boo
     if(!plainObject(mix))errors.push('混音母带参数须为对象');
     else {
       if(mix.autoDucking!==undefined&&typeof mix.autoDucking!=='boolean')errors.push('对白压低背景音乐须为开关');
+      if(mix.duckVideoAudio!==undefined&&typeof mix.duckVideoAudio!=='boolean')errors.push('压低视频原声须为开关');
       if(mix.duckingDb!==undefined&&(typeof mix.duckingDb!=='number'||!Number.isFinite(mix.duckingDb)||mix.duckingDb<0||mix.duckingDb>30))errors.push('背景音乐压低强度须在 0–30 之间');
       if(mix.targetLufs!==undefined&&(typeof mix.targetLufs!=='number'||!Number.isFinite(mix.targetLufs)||mix.targetLufs< -36||mix.targetLufs> -8))errors.push('目标响度须在 -36 至 -8 LUFS 之间');
       if(mix.voiceReverb!==undefined&&(typeof mix.voiceReverb!=='string'||!['none','room','hall','phone'].includes(mix.voiceReverb)))errors.push('人声效果预设无效');

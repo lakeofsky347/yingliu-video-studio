@@ -176,18 +176,30 @@ export class VideoRenderer {
     finally{if(this.pendingServers.get(key)===pending)this.pendingServers.delete(key);}
   }
   private runtimeUrl(spec:VideoSpec):string {const url=this.runtimeUrls.get(spec);if(!url)throw new Error('Runtime publication is unavailable');return url;}
-  private prepare(root:string,project:VideoProject):Promise<VideoSpec> {
-    const key=path.resolve(root),snapshot=structuredClone(project),previous=this.preparations.get(key)??Promise.resolve();
-    const next=previous.catch(()=>{}).then(()=>this.publishRuntime(key,snapshot));this.preparations.set(key,next);
+  private queuePreparation<T>(root:string,work:(key:string)=>Promise<T>|T):Promise<T> {
+    const key=path.resolve(root),previous=this.preparations.get(key)??Promise.resolve();
+    const next=previous.catch(()=>{}).then(()=>work(key));this.preparations.set(key,next);
     void next.finally(()=>{if(this.preparations.get(key)===next)this.preparations.delete(key);}).catch(()=>{});return next;
+  }
+  private prepare(root:string,project:VideoProject):Promise<VideoSpec> {
+    const snapshot=structuredClone(project);
+    return this.queuePreparation(root,key=>this.publishRuntime(key,snapshot));
+  }
+  /** A draft may have no playable frames. Serialize revocation with any in-flight publication. */
+  syncPreviewPolicy(root:string,project:VideoProject):Promise<void> {
+    const fingerprint=productionPolicyFingerprint(project),revision=project.revision;
+    return this.queuePreparation(root,key=>this.updateRuntimePolicy(key,fingerprint,revision));
+  }
+  private updateRuntimePolicy(root:string,fingerprint:string,revision:number):void {
+    const prior=this.runtimePolicies.get(root);
+    if(prior&&prior.fingerprint!==fingerprint&&revision<prior.revision)throw new Error('Runtime production permission has expired');
+    if(prior?.fingerprint!==fingerprint){for(const key of this.resourcePolicies.keys())if(key.startsWith(root+'::'))this.resourcePolicies.delete(key);}
+    this.runtimePolicies.set(root,{fingerprint,revision:Math.max(prior?.revision??0,revision)});
   }
   private async publishRuntime(root:string,project:VideoProject):Promise<VideoSpec> {
     this.renderAuthorization?.();
-    const fingerprint=productionPolicyFingerprint(project),prior=this.runtimePolicies.get(root);
-    if(prior&&prior.fingerprint!==fingerprint&&project.revision<prior.revision)throw new Error('Runtime production permission has expired');
-    if(prior?.fingerprint!==fingerprint){for(const key of this.resourcePolicies.keys())if(key.startsWith(root+'::'))this.resourcePolicies.delete(key);}
-    this.runtimePolicies.set(root,{fingerprint,revision:Math.max(prior?.revision??0,project.revision)});
-    // Revocation takes effect even if the newly selected mode cannot yet render.
+    const fingerprint=productionPolicyFingerprint(project);
+    this.updateRuntimePolicy(root,fingerprint,project.revision);
     assertProductionComposition(project);
     const spec=compileSpec(project),sources:{id:string;html:string;css:string;moduleUrl:string}[]=[];
     let operation:TaskFailureDiagnostic['operation']='runtime_directory_create';

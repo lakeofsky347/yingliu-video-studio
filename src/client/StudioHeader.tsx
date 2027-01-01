@@ -14,7 +14,8 @@ export interface MenuItem { id:string; label:string; icon:string; onSelect:()=>v
 export function taskLabel(kind:string):string{return ({storyboard:t("生成分镜"),scenes:t("生成画面"),modify:t("修改镜头"),preview:t("准备预览"),export:t("导出视频"),audio:t("合成声音"),timeline:t("导出时间轴交换包")} as Record<string,string>)[kind]||t("正在处理");}
 
 /** Single-row studio header: identity, save state, honest progress stepper, model and primary actions. */
-export function StudioHeader({project,state,providers,steps,task,busy,graphOk,canExport,onHome,onRename,onStep,onGenerate,onExport,onCancel,onHistory,onRoute,menu}:{
+export function StudioHeader({project,state,providers,steps,task,busy,graphOk,scenePanel,canExport,onHome,onRename,onStep,onGenerate,onExport,onCancel,onHistory,onRoute,menu}:{
+  scenePanel:'media'|'source';
   project:VideoProject;state:StudioState;providers:ProviderGroup[];steps:StepInfo[];task:TaskState|null|undefined;busy:boolean;graphOk:boolean;canExport:boolean;
   onHome:()=>void;onRename:(title:string)=>void;onStep:(id:StageId)=>void;onGenerate:(kind:'storyboard'|'scenes')=>void;onExport:()=>void;onCancel:()=>void;onHistory:()=>void;onRoute:(route:{provider:string;model:string})=>void;
   menu:MenuItem[];
@@ -27,6 +28,7 @@ export function StudioHeader({project,state,providers,steps,task,busy,graphOk,ca
   const provider=providers.find(p=>p.id===state.route.provider),model=provider?.models.find(m=>m.id===state.route.model);
   const save=state.conflict?{tone:'danger',label:t("保存冲突")}:state.saving?{tone:'busy',label:t("正在保存")}:state.dirty?{tone:'warn',label:t("尚未保存")}:state.sourceDraft?{tone:'warn',label:t("源码草稿已保留")}:{tone:'ok',label:t("已保存")};
   const running=task?.status==='running';
+  const opensMedia=scenePanel==='media';
   return <header className={`vs-header ${running?'is-running':''}`}>
     <button type="button" className="vs-brand vs-brand-home" onClick={onHome} aria-label={t("返回影片首页")} title={t("返回影片首页")}><span className="vs-brandmark"><VideoStudioIcon/></span></button>
     <div className="vs-header-identity">
@@ -54,7 +56,7 @@ export function StudioHeader({project,state,providers,steps,task,busy,graphOk,ca
         {()=><ModelPicker state={state} providers={providers} onRoute={onRoute}/>}
       </Popover>
       <Button icon="spark" className="vs-header-generate" disabled={busy} onClick={()=>onGenerate('storyboard')} aria-label={t("生成分镜")} title={t("让模型规划镜头、素材与时长")}>{t("生成分镜")}</Button>
-      <Button icon="wand" className="vs-header-generate" disabled={busy||!graphOk} onClick={()=>onGenerate('scenes')} aria-label={t("生成画面")} title={graphOk?t("让模型为每个镜头制作动画"):t("主链待连接")}>{t("生成画面")}</Button>
+      <Button icon="wand" className="vs-header-generate" disabled={busy||(!opensMedia&&!graphOk)} onClick={()=>onGenerate('scenes')} aria-label={t("生成画面")} title={opensMedia?t("打开模型与素材生成"):graphOk?t("让模型为每个镜头制作动画"):t("主链待连接")}>{t("生成画面")}</Button>
       <Button variant="primary" icon="download" disabled={busy||!canExport} onClick={onExport} aria-label={t("导出视频")} title={t("导出视频")}>{t("导出视频")}</Button>
       <Popover label={t("更多操作")} trigger={({open,toggle,ref})=><button type="button" ref={ref} className="vs-iconbutton" aria-label={t("更多操作")} title={t("更多操作")} aria-expanded={open} onClick={toggle}><Icon name="more"/></button>}>
         {close=><div className="vs-menu">{menu.map(item=><div key={item.id} className={item.separatorBefore?'vs-menu-group':''}><button type="button" className={item.danger?'is-danger':''} disabled={item.disabled} onClick={()=>{close();item.onSelect();}}><Icon name={item.icon}/><span>{item.label}</span>{item.hint&&<kbd>{item.hint}</kbd>}</button></div>)}</div>}

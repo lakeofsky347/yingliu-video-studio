@@ -31,6 +31,29 @@ test('OpenAI compatible discovery uses read-only bearer auth and returns unique 
   assert.deepEqual(result, { models:[{id:'image-a',name:'image-a'}, {id:'image-b',name:'image-b'}], truncated:false });
 });
 
+test('OpenAI catalog follows last_id, retains private names and stops on unsafe or repeated cursors', async () => {
+  const urls:URL[]=[];
+  const result=await discoverProviderModels(context('images',async input=>{
+    urls.push(new URL(String(input)));
+    return Response.json({data:(urls.length===1?['sora-2','gpt-4o','tts-1-hd','gpt-image-2']:['private/deploy','gpt-image-2','whisper-1']).map(id=>({id})),has_more:true,last_id:'m:+/?='});
+  }));
+  assert.deepEqual(result.models.map(m=>m.id),['gpt-image-2','private/deploy']);
+  assert.equal(result.truncated,true);assert.equal(urls.length,2);
+  assert.equal(urls[1].searchParams.get('after'),'m:+/?=');
+  assert.equal(urls[1].origin,urls[0].origin);
+  for(const last_id of [undefined,'',key,'bad\nline']){
+    let calls=0;
+    const page=await discoverProviderModels(context('speech',async()=>{calls++;return Response.json({data:[{id:'tts-1'}],has_more:true,last_id});}));
+    assert.equal(calls,1);assert.equal(page.truncated,true);
+  }
+});
+
+test('Gemini video discovery excludes known text and image models without method hints',async()=>{
+  const result=await discoverProviderModels(context('gemini-video',async()=>Response.json({models:
+    ['gemini-2.5-flash-image','gemini-2.5-flash','gemini-omni-1.2-flash','veo-3.1-fast-generate-preview','private'].map(name=>({name}))})));
+  assert.deepEqual(result.models.map(m=>m.id),['gemini-omni-1.2-flash','private','veo-3.1-fast-generate-preview']);
+});
+
 test('Gemini discovery follows opaque page tokens on the configured origin and filters by generation method', async () => {
   const requests: URL[] = [];
   const result = await discoverProviderModels(context('gemini-video', async (input, init) => {
